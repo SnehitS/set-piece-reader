@@ -163,6 +163,7 @@ Computed from 2D tracks plus metadata. Defined per corner in a canonical frame (
 - **Zones** are defined in `src/setpiece/features/zones.py` in canonical coordinates, and only there.
 - **Frame rate:** resample all clips to 25 fps.
 - **IDs:** `match_id = YYYY-MM-DD_HOME_AWAY`, `corner_id = {match_id}_{NN}`.
+- **Pitch keypoints:** the 32-point layout in `calib/homography.py` follows the Roboflow `sports` ordering, re-expressed in our metres (105 x 68). The near touchline seen from the main camera is y = 0. The full index table is in that module's docstring.
 - **Kick frame** (`t=0`) is the frame where the ball first moves from the corner arc. All times are relative to it.
 - Never commit `data/raw`, `data/clips`, model weights or any video. They are covered by `.gitignore`.
 
