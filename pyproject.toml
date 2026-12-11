@@ -20,6 +20,9 @@ vision = [
     "ultralytics>=8.3",
     "supervision>=0.25",
     "scenedetect>=0.6",
+    "torch>=2.7",
+    "torchvision>=0.22",
+    "lap>=0.5.12",  # required by the Ultralytics ByteTrack used in vision/track.py
 ]
 ml = [
     "scikit-learn>=1.5",
@@ -29,6 +32,15 @@ app = ["streamlit>=1.38"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
 
 [build-system]
 requires = ["hatchling"]

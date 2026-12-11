@@ -1,0 +1,54 @@
+# Vision stage v0 configuration (setpiece.vision.pipeline).
+# Relative paths are resolved against the repository root (the parent of configs/).
+
+fps: 25
+device: auto            # auto | cpu | cuda:0
+
+models:                 # weights live in models/ (gitignored); see models/README.md
+  players: models/football-player-detection.pt
+  ball: models/football-ball-detection.pt    # optional; if missing, the player model's ball class is used
+  pitch: models/football-pitch-detection.pt
+
+detector:
+  conf: 0.3             # detection confidence threshold
+  nms_iou: 0.5          # NMS IoU threshold
+  imgsz: 1280
+  # model class name -> our kind (player | goalkeeper | referee | ball); unmapped names are dropped
+  class_names:
+    player: player
+    goalkeeper: goalkeeper
+    referee: referee
+    ball: ball
+
+ball:
+  conf: 0.2
+  imgsz: 640
+  tiled: true           # SAHI-style slicing via supervision.InferenceSlicer
+  slice_wh: [640, 640]
+  overlap_wh: [128, 128]
+
+tracker:
+  track_activation_threshold: 0.25
+  lost_track_buffer: 50       # frames
+  minimum_matching_threshold: 0.8
+  max_interp_gap: 10          # frames; linear interpolation of short track gaps
+
+keypoints:
+  conf: 0.5                   # per-keypoint confidence to count as "good"
+
+homography:
+  min_keypoints: 4            # fewer good keypoints -> carry the last good homography forward
+  ransac_threshold_m: 1.0     # RANSAC inlier threshold, pitch metres
+  max_reproj_px: 20.0         # reject a frame's homography above this mean reprojection error
+  smoothing_window: 5         # frames, centred moving average within a shot
+
+shots:
+  hist_threshold: 0.4         # Bhattacharyya distance between consecutive HSV histograms = cut
+  wide_min_keypoints: 6       # frame counts as wide view with at least this many good keypoints
+  wide_min_green: 0.25        # and at least this fraction of grass-coloured pixels
+  wide_shot_fraction: 0.5     # a shot is kept if this fraction of its frames look wide
+
+kick:
+  arc_radius_m: 3.0           # ball leaving this radius around the flag = kick
+  confirm_frames: 3           # consecutive observations outside the radius to confirm
+  default_s: 8.0              # fallback kick time (clip start + 8 s, matching cut_corner_clip)

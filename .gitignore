@@ -17,7 +17,7 @@ data/meta/private/
 *.avi
 
 # Models / weights
-models/
+models/*
 *.pt
 *.onnx
 runs/
@@ -25,3 +25,4 @@ runs/
 # Outputs
 outputs/
 .env
+!models/README.md
