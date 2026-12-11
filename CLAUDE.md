@@ -110,7 +110,7 @@ Computed from 2D tracks plus metadata. Defined per corner in a canonical frame (
 
 **Post-kick (outcome) features, from tracks after the strike:**
 - **Delivery type:**
-  - Short: first touch by an attacker within ~15 m of the corner flag.
+  - Short: first contact lands in the `SHORT` zone (near side, within 25 m of the flag, outside the box), or the ball travels < 20 m to an attacker. Thresholds live in `features/delivery.py: DELIVERY_THRESHOLDS`.
   - Inswing / outswing: sign of the ball path's curvature relative to goal (pitch-space trajectory). Confirm with the expected swing.
   - Driven / floated: ball speed and apex (rough, from the image-space arc).
 - **Target zone:** where the ball is first contacted, or where it lands. Zones (canonical frame):
@@ -235,8 +235,8 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 - [x] Coordinate and zone conventions coded in `pitch.py` and `features/zones.py` with tests.
 
 ### Phase 1: Corner reading engine (no vision yet)
-- [ ] Per-corner schema + Arteta scope guard.
-- [ ] Feature extraction (side, swing, zones, first contact, counts, runs, defence scheme) tested on synthetic corners.
+- [x] Per-corner schema + Arteta scope guard.
+- [x] Feature extraction (side, swing, zones, first contact, counts, runs, defence scheme) tested on synthetic corners.
 - [x] 2D corner viz with mplsoccer.
 - [x] Manual-entry path: corners index CSV for Arteta-era matches.
 - **Exit:** synthetic and hand-entered corners render as 2D diagrams with correct features.
@@ -293,4 +293,8 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 
 ## 10. Status
 
-- **2026-12-11:** Research done, guide written. Next step: Phase 0 (project skeleton, conventions, zones).
+- **2026-12-11:** Research done, guide written.
+- **2026-12-11:** Phase 0 and Phase 1 done; Phase 2 code written but not yet run on real video.
+  - Built: conventions, scope guard, schema, reading engine (`features/`), synthetic corner generator, 2D diagrams and replays, corners index, CLI, vision pipeline (clip → tracks) on CUDA. 124 tests pass.
+  - Rule thresholds are tuned **only on synthetic corners**. Expect to retune them on real tracks.
+  - **Next:** download weights (`models/README.md`), collect 20–30 Arteta-era Arsenal corner clips plus `data/meta/corners_index.csv`, run `python -m setpiece.vision.pipeline` on one clip, check the radar overlay, then build the Streamlit labeller (Phase 2).

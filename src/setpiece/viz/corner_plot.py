@@ -162,6 +162,11 @@ def _draw_zones(ax, frame: _Frame, target: Zone | None) -> None:
 
 def _find_taker(record: CornerRecord) -> PlayerPos | None:
     atts = record.setup.attackers
+    tid = record.setup.taker_track_id
+    if tid is not None:
+        for p in atts:
+            if p.track_id == tid:
+                return p
     if record.taker:
         for p in atts:
             if p.name and p.name.lower() == record.taker.lower():
@@ -202,6 +207,9 @@ def plot_corner(
     )
     fig, ax = pitch.draw(figsize=figsize)
     fig.subplots_adjust(top=0.875, bottom=0.135, left=0.02, right=0.98)
+
+    if ball_path is None:
+        ball_path = record.ball_path
 
     if show_zones:
         _draw_zones(ax, frame, record.target_zone)

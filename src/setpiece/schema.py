@@ -73,6 +73,7 @@ class Run(BaseModel):
 
 class Contact(BaseModel):
     team: Literal["att", "def", "unknown"]
+    is_gk: bool = False
     name: str = ""
     track_id: int | None = None
     x: float | None = None
@@ -100,8 +101,13 @@ class Quality(BaseModel):
 
 
 class Setup(BaseModel):
-    """Positions at the last clean frame before the kick (canonical frame)."""
+    """Positions at the last clean frame before the kick (canonical frame).
 
+    `attackers` includes the taker (identified by `taker_track_id`). The defending
+    goalkeeper lives only in `gk`, never in `defenders`.
+    """
+
+    taker_track_id: int | None = None
     attackers: list[PlayerPos] = Field(default_factory=list)
     defenders: list[PlayerPos] = Field(default_factory=list)
     gk: PlayerPos | None = None
@@ -128,6 +134,7 @@ class CornerRecord(BaseModel):
     defence: DefenceScheme = Field(default_factory=DefenceScheme)
     target_zone: Zone | None = None
     first_contact: Contact | None = None
+    ball_path: list[tuple[float, float]] | None = None  # kick -> first contact, canonical
     outcome: Outcome = Field(default_factory=Outcome)
     routine_id: str | None = None
     quality: Quality = Field(default_factory=Quality)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 
 from setpiece.features.defence import defence_scheme
-from setpiece.features.delivery import DELIVERY_THRESHOLDS, analyse_delivery
+from setpiece.features.delivery import DELIVERY_THRESHOLDS, analyse_delivery, ball_path
 from setpiece.features.runs import classify_runs
 from setpiece.features.setup import build_setup, positions_at
 from setpiece.features.taker import expected_swing, find_taker
@@ -41,6 +41,16 @@ def build_corner_record(
         gk_end = end_pos.get(setup.gk.track_id) if setup.gk else None
         runs = classify_runs(setup, end_pos, taker_id, gk_end)
 
+    path = None
+    if len(tracks) and (tracks["kind"] == "ball").any():
+        bp = ball_path(tracks).dropna()
+        t_stop = dlv.contact.t if dlv.contact and dlv.contact.t is not None else 2.0
+        bp = bp[(bp["t"] >= 0) & (bp["t"] <= t_stop)].iloc[::2]
+        path = [(round(float(x), 2), round(float(y), 2)) for x, y in bp[["x", "y"]].to_numpy()]
+    contact = dlv.contact
+    if contact is not None and setup is not None and setup.gk is not None:
+        contact.is_gk = contact.track_id is not None and contact.track_id == setup.gk.track_id
+
     rec = CornerRecord(
         corner_id=corner_id,
         match_id=match_id,
@@ -55,10 +65,12 @@ def build_corner_record(
         delivery=dlv.delivery,
         runs=runs,
         target_zone=dlv.target_zone,
-        first_contact=dlv.contact,
+        first_contact=contact,
+        ball_path=path or None,
         outcome=Outcome.model_validate(outcome) if outcome is not None else Outcome(),
     )
     if setup is not None:
+        setup.taker_track_id = taker_id
         rec.setup = setup
         rec.defence = defence_scheme(setup, taker_id)
     return rec
