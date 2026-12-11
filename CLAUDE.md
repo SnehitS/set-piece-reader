@@ -69,7 +69,7 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 ### Stage 1: Corner clip ingest
 - **Input:** match video the user has the right to use (own recordings or licensed footage). **Never commit video to git.**
 - **Finding the corners:**
-  1. Manual timestamps CSV to start with (`data/raw/corners_index.csv`: match_id, half, timestamp, side, team).
+  1. Manual timestamps CSV to start with: `data/meta/corners_index.csv` (columns: match_id, corner_no, half, video_time, video_file, side, taker, taker_foot, minute, notes). See `data/meta/corners_index.example.csv`; validate with `python -m setpiece.cli check-index <path>` (rejects non-Arteta matches).
   2. Later: event data (StatsBomb, Opta-style feeds or public match reports) for corner timestamps, or the SoccerNet action-spotting model, which has a `Corner` class.
 - **Clip window:** from about 8 s before the kick (setup) to about 6 s after (delivery and first contact). Store as `data/clips/{match_id}_{corner_no}.mp4`.
 - **Shot filtering:** broadcasts cut to close-ups of the taker and to replays. Keep only the **main wide camera** frames. Use a simple shot-boundary detector (frame-difference histogram, or PySceneDetect), then a classifier for wide versus close-up (enough visible pitch keypoints counts as wide).
@@ -236,8 +236,8 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 ### Phase 1: Corner reading engine (no vision yet)
 - [ ] Per-corner schema + Arteta scope guard.
 - [ ] Feature extraction (side, swing, zones, first contact, counts, runs, defence scheme) tested on synthetic corners.
-- [ ] 2D corner viz with mplsoccer.
-- [ ] Manual-entry path: corners index CSV for Arteta-era matches.
+- [x] 2D corner viz with mplsoccer.
+- [x] Manual-entry path: corners index CSV for Arteta-era matches.
 - **Exit:** synthetic and hand-entered corners render as 2D diagrams with correct features.
 
 ### Phase 2: Vision v0 on Arsenal clips

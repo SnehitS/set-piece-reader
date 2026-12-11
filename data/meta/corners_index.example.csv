@@ -1,0 +1,4 @@
+match_id,corner_no,half,video_time,video_file,side,taker,taker_foot,minute,notes
+2024-11-23_ARS_NFO,1,1,14:32,2024-11-23_ARS_NFO_H1.mp4,L,Rice,R,12,EXAMPLE - replace (format only; not a real corner)
+2024-11-23_ARS_NFO,2,1,31:05,2024-11-23_ARS_NFO_H1.mp4,R,Saka,L,29,EXAMPLE - replace (format only; not a real corner)
+2024-11-23_ARS_NFO,3,2,1:02:18,2024-11-23_ARS_NFO.mp4,R,Odegaard,L,61,EXAMPLE - replace (format only; not a real corner)
