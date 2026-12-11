@@ -1,0 +1,431 @@
+"""Vision stage v0: corner clip -> tracks table (schema.py format, canonical pitch coordinates).
+
+    wide-shot mask -> detect -> track -> team -> pitch keypoints -> homography -> project feet
+    -> normalise_direction + to_canonical -> schema.validate_tracks
+
+CLI:
+    python -m setpiece.vision.pipeline data/clips/x.mp4 --side L --attacking-right \
+        --out data/tracks/x.parquet
+
+`side` is the corner side relative to the attacking team (CLAUDE.md / pitch.py), and
+`attacking_right` says whether the attacking team attacks toward the RIGHT of the broadcast
+image (main camera on the near touchline).
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import sys
+import warnings
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import supervision as sv
+import yaml
+
+from setpiece.calib.homography import (
+    carry_forward,
+    feet_points,
+    homography_from_keypoints,
+    project_points,
+    smooth_homographies,
+)
+from setpiece.calib.keypoints import KeypointModel, YoloPitchKeypoints
+from setpiece.ingest.clips import iter_frames, video_info
+from setpiece.ingest.shots import ShotBoundaryDetector, is_wide, wide_mask
+from setpiece.pitch import PITCH_LENGTH, PITCH_WIDTH, Side, normalise_direction, to_canonical
+from setpiece.schema import BALL_TRACK_ID, TRACK_COLUMNS, validate_tracks
+from setpiece.vision.detect import (
+    KIND_KEY,
+    FrameDetector,
+    TiledBallDetector,
+    YoloDetector,
+    best_ball,
+)
+from setpiece.vision.team import (
+    attacking_cluster,
+    colour_feature,
+    goalkeeper_team,
+    kmeans,
+    torso_crop,
+    vote_per_track,
+)
+from setpiece.vision.track import PlayerTracker, interpolate_tracks
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "vision.yaml"
+
+DEFAULTS: dict[str, Any] = {
+    "fps": 25,
+    "device": "auto",
+    "models": {
+        "players": "models/football-player-detection.pt",
+        "ball": "models/football-ball-detection.pt",
+        "pitch": "models/football-pitch-detection.pt",
+    },
+    "detector": {"conf": 0.3, "nms_iou": 0.5, "imgsz": 1280, "class_names": None},
+    "ball": {
+        "conf": 0.2,
+        "imgsz": 640,
+        "tiled": True,
+        "slice_wh": [640, 640],
+        "overlap_wh": [128, 128],
+    },
+    "tracker": {
+        "track_activation_threshold": 0.25,
+        "lost_track_buffer": 50,
+        "minimum_matching_threshold": 0.8,
+        "max_interp_gap": 10,
+    },
+    "keypoints": {"conf": 0.5},
+    "homography": {
+        "min_keypoints": 4,
+        "ransac_threshold_m": 1.0,
+        "max_reproj_px": 20.0,
+        "smoothing_window": 5,
+    },
+    "shots": {
+        "hist_threshold": 0.4,
+        "wide_min_keypoints": 6,
+        "wide_min_green": 0.25,
+        "wide_shot_fraction": 0.5,
+    },
+    "kick": {"arc_radius_m": 3.0, "confirm_frames": 3, "default_s": 8.0},
+}
+
+KICK_SEARCH_FRAMES = 50  # team decision uses player positions within 2 s of the kick
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_config(path: str | Path | None = None) -> dict[str, Any]:
+    """YAML config merged over DEFAULTS; model paths resolved against the repo root."""
+    path = Path(path) if path else DEFAULT_CONFIG
+    user = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    cfg = _merge(DEFAULTS, user or {})
+    root = path.resolve().parent.parent if path.exists() else REPO_ROOT
+    cfg["models"] = {
+        k: str(p if Path(p).is_absolute() else root / p) for k, p in cfg["models"].items()
+    }
+    return cfg
+
+
+def corner_flag(side: Side) -> tuple[float, float]:
+    """Flag position in the normalised frame (pitch.py: LEFT corner is at high y)."""
+    return (PITCH_LENGTH, PITCH_WIDTH) if side == "L" else (PITCH_LENGTH, 0.0)
+
+
+def estimate_kick_frame(
+    ball_xy: np.ndarray, flag_xy: tuple[float, float], radius: float = 3.0, confirm: int = 3
+) -> int | None:
+    """First frame where the ball leaves the corner-arc area for good.
+
+    `ball_xy` is (n_frames, 2) in the normalised frame, NaN where unseen. The ball must first be
+    seen within `radius` of the flag; the kick is the first later observation outside it that is
+    followed by `confirm` consecutive outside observations in total.
+    """
+    d = np.hypot(ball_xy[:, 0] - flag_xy[0], ball_xy[:, 1] - flag_xy[1])
+    near = np.flatnonzero(np.isfinite(d) & (d <= radius))
+    if len(near) == 0:
+        return None
+    first_far, count = None, 0
+    for i in range(int(near[0]) + 1, len(d)):
+        if not np.isfinite(d[i]):
+            continue
+        if d[i] > radius:
+            first_far = i if count == 0 else first_far
+            count += 1
+            if count >= confirm:
+                return first_far
+        else:
+            count = 0
+    return None
+
+
+def _kinds(dets: sv.Detections) -> np.ndarray:
+    return np.asarray(dets.data.get(KIND_KEY, np.full(len(dets), "", dtype=object))).astype(str)
+
+
+def frames_to_tracks(
+    frames: Iterable[np.ndarray],
+    detector: FrameDetector,
+    keypoint_model: KeypointModel,
+    side: Side,
+    attacking_right: bool,
+    kick_frame: int | None = None,
+    cfg: dict[str, Any] | None = None,
+    ball_detector: FrameDetector | None = None,
+) -> pd.DataFrame:
+    """Core pipeline on an iterable of BGR frames (models injected, so it is testable)."""
+    cfg = cfg or load_config()
+    fps = float(cfg["fps"])
+    kp_conf = cfg["keypoints"]["conf"]
+    hcfg, scfg, tcfg = cfg["homography"], cfg["shots"], dict(cfg["tracker"])
+    max_gap = int(tcfg.pop("max_interp_gap"))
+
+    shot_det = ShotBoundaryDetector(scfg["hist_threshold"])
+    tracker = PlayerTracker(**tcfg, frame_rate=fps)
+    shot_ids: list[int] = []
+    frame_wide: list[bool] = []
+    raw_H: list[np.ndarray | None] = []
+    reproj: list[float] = []
+    obs: list[dict[str, Any]] = []
+    feats: list[np.ndarray] = []
+    feat_rows: list[int] = []
+
+    shot = 0
+    for i, frame in enumerate(frames):
+        if shot_det.update(frame):
+            shot += 1
+            tracker.reset()
+        shot_ids.append(shot)
+
+        kxy, kc = keypoint_model(frame)
+        fit = homography_from_keypoints(
+            kxy,
+            kc,
+            kp_conf,
+            hcfg["min_keypoints"],
+            hcfg["ransac_threshold_m"],
+            hcfg["max_reproj_px"],
+        )
+        raw_H.append(None if fit is None else fit.H)
+        reproj.append(np.nan if fit is None else fit.reproj_px)
+        wide = is_wide(
+            frame, int((kc >= kp_conf).sum()), scfg["wide_min_keypoints"], scfg["wide_min_green"]
+        )
+        frame_wide.append(wide)
+        if not wide:
+            continue
+
+        dets = detector(frame)
+        kinds = _kinds(dets)
+        tracked = tracker.update(dets[kinds != "ball"])
+        feet = feet_points(tracked.xyxy)
+        tkinds = _kinds(tracked)
+        conf = tracked.confidence if tracked.confidence is not None else np.ones(len(tracked))
+        for j in range(len(tracked)):
+            if tkinds[j] == "player":
+                feats.append(colour_feature(torso_crop(frame, tracked.xyxy[j])))
+                feat_rows.append(len(obs))
+            obs.append(
+                {
+                    "frame": i,
+                    "track_id": int(tracked.tracker_id[j]),
+                    "kind": tkinds[j],
+                    "conf": float(conf[j]),
+                    "u": feet[j, 0],
+                    "v": feet[j, 1],
+                }
+            )
+
+        balls = dets[kinds == "ball"]
+        if ball_detector is not None:
+            balls = sv.Detections.merge([balls, ball_detector(frame)])
+        ball = best_ball(balls)
+        if len(ball):
+            x1, y1, x2, y2 = ball.xyxy[0]
+            c = float(ball.confidence[0]) if ball.confidence is not None else 1.0
+            obs.append(
+                {
+                    "frame": i,
+                    "track_id": BALL_TRACK_ID,
+                    "kind": "ball",
+                    "conf": c,
+                    "u": (x1 + x2) / 2,
+                    "v": (y1 + y2) / 2,
+                }
+            )
+
+    n = len(shot_ids)
+    if n == 0:
+        raise ValueError("clip has no frames")
+    shots = np.asarray(shot_ids)
+    mask = wide_mask(shots, np.asarray(frame_wide), scfg["wide_shot_fraction"])
+    Hs = smooth_homographies(
+        [h if mask[f] else None for f, h in enumerate(raw_H)], hcfg["smoothing_window"], shots
+    )
+    Hs = carry_forward(Hs, shots)
+    for f in np.flatnonzero(~mask):
+        Hs[f] = None
+
+    df = pd.DataFrame(obs, columns=["frame", "track_id", "kind", "conf", "u", "v"])
+    df["feat_idx"] = -1
+    df.loc[feat_rows, "feat_idx"] = np.arange(len(feat_rows))
+    df = df[mask[df["frame"].to_numpy(dtype=int)]].reset_index(drop=True)
+
+    # image -> pitch (broadcast frame) -> normalised frame
+    xy = np.full((len(df), 2), np.nan)
+    for f, idx in df.groupby("frame").indices.items():
+        if Hs[f] is not None:
+            xy[idx] = project_points(Hs[f], df.loc[idx, ["u", "v"]].to_numpy())
+    xy_n = normalise_direction(xy, attacking_right)
+    df["xn"], df["yn"] = xy_n[:, 0], xy_n[:, 1]
+
+    # one kind per track (majority over its detections)
+    df["kind"] = df.groupby("track_id")["kind"].transform(lambda s: s.mode().iloc[0])
+
+    flag = corner_flag(side)
+    if kick_frame is None:
+        ball_xy = np.full((n, 2), np.nan)
+        b = df[df["kind"] == "ball"]
+        ball_xy[b["frame"].to_numpy(dtype=int)] = b[["xn", "yn"]].to_numpy()
+        kick_frame = estimate_kick_frame(
+            ball_xy, flag, cfg["kick"]["arc_radius_m"], cfg["kick"]["confirm_frames"]
+        )
+        if kick_frame is None:
+            kick_frame = min(n - 1, round(cfg["kick"]["default_s"] * fps))
+            warnings.warn(f"kick frame not found from the ball; using default frame {kick_frame}")
+
+    df["team"] = _assign_teams(df, np.asarray(feats), kick_frame, flag)
+
+    xy_c = to_canonical(df[["xn", "yn"]].to_numpy(), side)
+    out = pd.DataFrame(
+        {
+            "frame": df["frame"].astype(int),
+            "track_id": df["track_id"].astype(int),
+            "kind": df["kind"].astype(str),
+            "team": df["team"].astype(str),
+            "name": "",
+            "x": xy_c[:, 0],
+            "y": xy_c[:, 1],
+            "conf": df["conf"].astype(float),
+        }
+    )
+    out = interpolate_tracks(out, max_gap=max_gap)
+    out = out[mask[out["frame"].to_numpy(dtype=int)]]
+    out["track_id"] = out["track_id"].astype(int)
+    out["t"] = (out["frame"] - kick_frame) / fps
+    out = validate_tracks(out[TRACK_COLUMNS + ["conf", "interpolated"]].reset_index(drop=True))
+    out.attrs.update(
+        kick_frame=int(kick_frame),
+        n_frames=n,
+        wide_frames=float(mask.mean()),
+        mean_reproj_px=float(np.nanmean(reproj)) if np.isfinite(reproj).any() else float("nan"),
+    )
+    return out
+
+
+def _assign_teams(
+    df: pd.DataFrame, feats: np.ndarray, kick_frame: int, flag: tuple[float, float]
+) -> pd.Series:
+    team = pd.Series("unknown", index=df.index, dtype=object)
+    team[df["kind"] == "referee"] = "ref"
+    team[df["kind"] == "ball"] = "ball"
+    for tid, g in df[df["kind"] == "goalkeeper"].groupby("track_id"):
+        x = g["xn"].median()
+        if np.isfinite(x):
+            team[g.index] = goalkeeper_team(float(x))
+
+    players = df[(df["kind"] == "player") & (df["feat_idx"] >= 0)]
+    if len(players) < 2:
+        return team
+    labels = kmeans(feats[players["feat_idx"].to_numpy()], k=2)
+    track_cluster = vote_per_track(players["track_id"].to_numpy(), labels)
+
+    near = df[(df["kind"] == "player") & np.isfinite(df["xn"])]
+    near = near[(near["frame"] - kick_frame).abs() <= KICK_SEARCH_FRAMES]
+    positions: dict[int, np.ndarray] = {}
+    if len(near):
+        near = near.assign(dt=(near["frame"] - kick_frame).abs()).sort_values("dt")
+        for tid, g in near.groupby("track_id"):
+            positions[int(tid)] = g.iloc[0][["xn", "yn"]].to_numpy(dtype=float)
+    att = attacking_cluster(positions, track_cluster, flag)
+    if att is None:
+        return team
+    is_player = df["kind"] == "player"
+    cl = df["track_id"].map(track_cluster)
+    team[is_player & (cl == att)] = "att"
+    team[is_player & cl.notna() & (cl != att)] = "def"
+    return team
+
+
+def build_models(
+    cfg: dict[str, Any],
+) -> tuple[YoloDetector, YoloPitchKeypoints, TiledBallDetector | None]:
+    """Load the YOLO models named in the config (raises MissingWeightsError with instructions)."""
+    d, b, m = cfg["detector"], cfg["ball"], cfg["models"]
+    detector = YoloDetector(
+        m["players"], d["conf"], d["nms_iou"], d["imgsz"], d["class_names"], cfg["device"]
+    )
+    keypoints = YoloPitchKeypoints(m["pitch"], device=cfg["device"])
+    ball = None
+    if m.get("ball") and Path(m["ball"]).exists():
+        ball = TiledBallDetector(
+            m["ball"],
+            b["conf"],
+            b["imgsz"],
+            b["slice_wh"],
+            b["overlap_wh"],
+            b["tiled"],
+            d["class_names"],
+            cfg["device"],
+        )
+    else:
+        warnings.warn("no ball model found; using the player model's ball class only")
+    return detector, keypoints, ball
+
+
+def clip_to_tracks(
+    clip_path: str | Path,
+    side: Side,
+    attacking_right: bool,
+    kick_frame: int | None = None,
+    config: str | Path | dict[str, Any] | None = None,
+) -> pd.DataFrame:
+    """Run the vision stage on a corner clip and return a validated tracks table."""
+    cfg = config if isinstance(config, dict) else load_config(config)
+    fps, _, _ = video_info(clip_path)
+    if abs(fps - cfg["fps"]) > 0.5:
+        warnings.warn(
+            f"{clip_path} is {fps:.2f} fps, expected {cfg['fps']}; re-cut with ingest.clips"
+        )
+    detector, keypoints, ball = build_models(cfg)
+    return frames_to_tracks(
+        iter_frames(clip_path), detector, keypoints, side, attacking_right, kick_frame, cfg, ball
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Corner clip -> tracks table (canonical pitch metres).")
+    p.add_argument("clip", type=Path)
+    p.add_argument(
+        "--side", choices=["L", "R"], required=True, help="corner side for the attacking team"
+    )
+    direction = p.add_mutually_exclusive_group(required=True)
+    direction.add_argument(
+        "--attacking-right",
+        dest="attacking_right",
+        action="store_true",
+        help="attacking team attacks toward the right of the broadcast image",
+    )
+    direction.add_argument("--attacking-left", dest="attacking_right", action="store_false")
+    p.add_argument("--kick-frame", type=int, default=None)
+    p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p.add_argument("--out", type=Path, required=True)
+    a = p.parse_args(argv)
+    try:
+        df = clip_to_tracks(a.clip, a.side, a.attacking_right, a.kick_frame, a.config)
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(a.out, index=False)
+    print(
+        f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']}, "
+        f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px -> {a.out}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
