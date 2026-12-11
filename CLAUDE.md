@@ -231,7 +231,7 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 
 ### Phase 0: Setup
 - [x] `uv init`, dependencies, `.gitignore` (data, models, video), basic package skeleton.
-- [ ] Coordinate and zone conventions coded in `features/zones.py` with tests.
+- [x] Coordinate and zone conventions coded in `pitch.py` and `features/zones.py` with tests.
 
 ### Phase 1: Corner reading engine (no vision yet)
 - [ ] Per-corner schema + Arteta scope guard.
