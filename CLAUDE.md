@@ -1,0 +1,295 @@
+# Set Piece Reader — Project Guide
+
+> Read this file at the start of every session. It is the plan, the conventions, and the research basis for this project.
+> Update the **Status** section at the bottom whenever a phase moves forward.
+
+## 1. Vision
+
+Turn broadcast video of corner kicks into a **2D top-down reconstruction** (who stands where, who moves where), build a **team playbook** of corner routines from those reconstructions, and **predict** what a team will do on its next corner based on the setup before the kick.
+
+First team: **Arsenal** (the strongest corner team in the world right now, with a dedicated set-piece coach, Nicolas Jover, and a record-setting number of Premier League corner goals in 2025/26).
+
+### Scope rule: Arteta's Arsenal only
+Tactics change with the coach, so **every corner used for reading, the playbook and prediction must come from Arsenal matches under Mikel Arteta** (appointed 20 Dec 2019; first match in charge 26 Dec 2019 vs Bournemouth). Enforced in code by `setpiece.scope` (`ARTETA_START = 2019-12-20`): loaders reject any match before that date or for another team.
+- No pre-Arteta Arsenal corners (Emery, Wenger), no other teams' corners as training data for tactics.
+- Public/other-team data may only be used for **generic vision models** (detecting players, the ball and pitch markings), never for learning corner tactics.
+- Within the Arteta era, store `season` and set-piece-coach era (Jover joined July 2021) on every corner so we can weight recent seasons or split eras if routines shift.
+- Also include Arsenal's **defending** corners only from Arteta matches (Phase 6).
+
+The questions the system should answer for any corner:
+
+| Question | Example output |
+|---|---|
+| Who is taking it? | Rice (L-foot side), Saka (R-foot side) |
+| Which side? | Left / right corner (relative to the attacking team) |
+| What kind of delivery? | Inswinger / outswinger / driven / short |
+| Short or delivered? | P(short) = 0.12 |
+| Where is the ball going? | Zone probabilities: near post 0.18, GK area 0.41, far post 0.22, penalty spot 0.09, edge of box 0.05, short 0.05 |
+| Who is the target? | P(first contact): Gabriel 0.31, Saliba 0.22, ... |
+| What are the runs? | Screen on GK, near-post flick run, far-post peel, decoy, edge-of-box recycler |
+| Which routine is this? | "Routine A3: GK crowd + far post Gabriel" (from the learned playbook) |
+| What is the defence doing? | Zonal count, man-markers, post players |
+
+This mirrors the NFL project the idea came from: video → positions → playbook → play prediction. The soccer version is harder in one way (no fixed formations, fewer repetitions) and easier in another (corners are a dead-ball restart with a clear start frame and a mostly fixed camera).
+
+---
+
+## 2. Key research this project builds on
+
+Read these before designing each stage. They are the closest prior work.
+
+- **TacticAI** (Google DeepMind and Liverpool FC, *Nature Communications* 2024). Represents each corner as a graph (players = nodes), uses a GNN to predict **who receives the ball** and **whether a shot follows**, and enforces **reflection symmetry** (left and right corners treated as mirror images). This is the blueprint for the prediction model. Note their point: data is scarce (around 10 corners per match).
+  - https://www.nature.com/articles/s41467-024-45965-x
+  - https://arxiv.org/abs/2310.10553
+- **"Routine Inspection: A Playbook for Corner Kicks"** (Shaw and Gopaladesikan, MIT Sloan Sports Analytics 2020). Uses tracking data to classify attacking players' runs into a vocabulary of run types, then clusters run combinations into **routines**, giving a team-specific corner playbook. This is the blueprint for the playbook stage.
+- **SoccerNet Game State Reconstruction (GSR)** (CVPRW 2024 plus the 2025 challenge). The benchmark task of turning broadcast video into a 2D minimap with player identities, roles and teams. Its baseline pipeline (detection → tracking → re-ID → team → jersey number → pitch calibration) is the blueprint for the vision stage.
+  - https://arxiv.org/abs/2404.11335
+  - https://arxiv.org/html/2504.06357v1 (a state-of-the-art GSR pipeline)
+- **Roboflow `sports` repository and tutorials.** Practical code for soccer player/ball detection, the 32-keypoint pitch model, homography (`ViewTransformer`), team classification (SigLIP + UMAP + KMeans) and radar rendering. This is the fastest route to a working v0.
+  - https://github.com/roboflow/sports
+  - https://blog.roboflow.com/camera-calibration-sports-computer-vision/
+- **Graph RL for corners** (arXiv 2026). Optimises attacking positions using a GNN shot-probability reward. Useful later, not for v1.
+
+---
+
+## 3. System architecture
+
+```
+ ┌─────────────┐   ┌──────────────┐   ┌──────────────┐   ┌─────────────┐   ┌──────────────┐   ┌─────────────┐
+ │ 1. Corner   │ → │ 2. Detect &  │ → │ 3. Pitch     │ → │ 4. Identity │ → │ 5. Corner    │ → │ 6. Playbook │
+ │ clip ingest │   │ track        │   │ calibration  │   │ & roles     │   │ features     │   │ & prediction│
+ └─────────────┘   └──────────────┘   └──────────────┘   └─────────────┘   └──────────────┘   └─────────────┘
+   video + event      players, GK,      homography →        team, jersey,      taker, side,       clustering,
+   timestamps         ref, ball         pitch metres        player name        swing, runs,       GNN / GBM,
+                      (YOLO + tracker)                                         target zone        UI
+```
+
+Every stage writes its output to disk as plain files (Parquet/JSON) so later stages can be re-run without redoing vision work.
+
+### Stage 1: Corner clip ingest
+- **Input:** match video the user has the right to use (own recordings or licensed footage). **Never commit video to git.**
+- **Finding the corners:**
+  1. Manual timestamps CSV to start with (`data/raw/corners_index.csv`: match_id, half, timestamp, side, team).
+  2. Later: event data (StatsBomb, Opta-style feeds or public match reports) for corner timestamps, or the SoccerNet action-spotting model, which has a `Corner` class.
+- **Clip window:** from about 8 s before the kick (setup) to about 6 s after (delivery and first contact). Store as `data/clips/{match_id}_{corner_no}.mp4`.
+- **Shot filtering:** broadcasts cut to close-ups of the taker and to replays. Keep only the **main wide camera** frames. Use a simple shot-boundary detector (frame-difference histogram, or PySceneDetect), then a classifier for wide versus close-up (enough visible pitch keypoints counts as wide).
+
+### Stage 2: Detection and tracking
+- **Detector:** Ultralytics YOLO (v8/v11), fine-tuned on Roboflow's soccer dataset. Classes: `player`, `goalkeeper`, `referee`, `ball`.
+- **Ball:** the hardest object (small, blurred, occluded in the box). Use a separate high-resolution ball model with SAHI-style tiled inference, plus trajectory interpolation. Ball tracking matters most for **delivery type and landing zone**.
+- **Tracker:** ByteTrack or BoT-SORT via `supervision`. The box is crowded, so expect ID switches. Use re-ID embeddings and short-gap interpolation.
+- **Output:** `tracks.parquet` with columns frame, track_id, class, bbox, conf.
+
+### Stage 3: Pitch calibration (image → pitch metres)
+- 32-keypoint pitch model (Roboflow) → `cv2.findHomography` with RANSAC per frame → smooth the homography over time.
+- Project each player's **bottom-centre of bbox** (feet) to pitch coordinates.
+- Corner views usually show the penalty box clearly (good keypoints: 6-yard box, penalty box, penalty spot, goal line). If a frame has fewer than 4 reliable keypoints, carry the last good homography forward.
+- Validate with re-projection error, and visually by overlaying projected pitch lines on the frame.
+- Better later: the SoccerNet calibration models (PnLCalib, NBJW) give a full camera model and handle more frames.
+
+### Stage 4: Team, identity and roles
+- **Team:** SigLIP crop embeddings → UMAP → KMeans (k=2), with GKs and referees separated by class. Fallback: dominant shirt colour in HSV.
+- **Attacking team:** whichever team has a player at the corner arc at kick time.
+- **Jersey number:** hard from broadcast (backs turned, small, blurred). Plan:
+  1. v0: **semi-manual tagging tool.** Click a track and assign a player from the match lineup. About 2 min per corner, and it gives labelled data.
+  2. v1: jersey OCR (PARSeq or a SoccerNet jersey-number model) with voting across all frames in a track.
+  3. Priors: known takers, height and position clusters (e.g. Gabriel and Saliba nearly always attack the GK/far-post area).
+- **Lineups:** per-match squad lists in `data/meta/lineups/{match_id}.json`.
+
+### Stage 5: Corner feature extraction (the "reading" part)
+Computed from 2D tracks plus metadata. Defined per corner in a canonical frame (see Section 4).
+
+**Pre-kick (setup) features, from the last clean frame before the taker's strike:**
+- Taker identity and footedness; corner side (L/R).
+- **Expected swing** = f(side, taker's foot): a right-footer from the left corner = inswinger; a right-footer from the right corner = outswinger.
+- Position of every attacker and defender (x, y), plus distance to the GK, near post, far post and penalty spot.
+- Counts: attackers in the 6-yard box, in the penalty box, at the edge of the box, and short (near the taker).
+- **GK crowding:** number of attackers within 2 m of the GK (an Arsenal signature).
+- Defensive scheme: count of zonal defenders (static, in a line on the 6-yard box) versus man-markers (tight to an attacker), post players.
+- Match context: score, minute, home/away, opponent.
+
+**Post-kick (outcome) features, from tracks after the strike:**
+- **Delivery type:**
+  - Short: first touch by an attacker within ~15 m of the corner flag.
+  - Inswing / outswing: sign of the ball path's curvature relative to goal (pitch-space trajectory). Confirm with the expected swing.
+  - Driven / floated: ball speed and apex (rough, from the image-space arc).
+- **Target zone:** where the ball is first contacted, or where it lands. Zones (canonical frame):
+  `SHORT`, `NEAR_POST`, `GK_AREA` (central 6-yard), `FAR_POST`, `PEN_SPOT`, `EDGE_BOX`, `BEYOND_FAR` (over everyone).
+- **First contact:** nearest player to the ball at the contact frame (attacker / defender / GK) plus identity.
+- **Runs:** each attacker's displacement vector from setup to contact, classified into a run vocabulary:
+  `NEAR_POST_RUN`, `FAR_POST_RUN`, `GK_SCREEN` (static blocker on the keeper), `BLOCKER` (screens a marker), `CENTRAL_ATTACK`, `PEEL_OFF` (moves away from the crowd), `EDGE_RECYCLE` (waits at the edge of the box), `SHORT_OPTION`, `DECOY`.
+  Start rule-based (direction plus start and end zones), then refine with clustering as in Shaw and Gopaladesikan.
+- **Result:** shot (Y/N), goal, xG if available, cleared, second ball won.
+
+**Per-corner record (`data/corners/{corner_id}.json`):**
+```json
+{
+  "corner_id": "2025-11-23_ARS_TOT_03",
+  "team": "ARS", "opponent": "TOT", "minute": 34, "score_state": 0,
+  "side": "L", "taker": "Rice", "taker_foot": "R",
+  "expected_swing": "in", "observed_swing": "in", "delivery": "INSWING",
+  "setup": {"attackers": [{"name": "Gabriel", "x": 99.1, "y": 30.2}], "defenders": [], "gk": {"x": 104.0, "y": 34.0}},
+  "runs": [{"name": "Gabriel", "type": "FAR_POST_RUN", "start": [99.1, 30.2], "end": [101.5, 37.9]}],
+  "target_zone": "GK_AREA",
+  "first_contact": {"team": "ARS", "name": "Saliba"},
+  "outcome": {"shot": true, "goal": false, "xg": 0.11},
+  "routine_id": null,
+  "quality": {"wide_frames": 0.82, "mean_reproj_px": 3.1, "manual_ids": true}
+}
+```
+
+### Stage 6: Playbook and prediction
+
+**Playbook (unsupervised):**
+1. Canonicalise (mirror all corners to one side).
+2. Solve the **player permutation problem**: players are unordered. Assign attackers to roles with Hungarian matching against role templates (as in Bialkowski et al., role-based alignment), or compare corners with an optimal-transport distance between setups.
+3. Feature vector per corner = role-aligned setup positions + run types + delivery zone.
+4. Cluster (hierarchical / GMM / HDBSCAN). Each cluster = a **routine**. Review clusters manually and name them.
+5. Output a playbook page per routine: average setup diagram (mplsoccer), arrows for the typical runs, frequency, who is the usual target, success rate (shots/goals per corner), and example clips.
+
+**Prediction (supervised, from setup only, before the kick):**
+- Targets: `P(short)`, `P(delivery type)`, `P(target zone)`, `P(first-contact player)`, `P(routine)`, `P(shot)`.
+- **v1 baseline:** gradient boosting (LightGBM) on the hand-crafted setup features. Interpretable and fine with small data.
+- **v2:** TacticAI-style GNN (PyTorch Geometric): nodes = 22 players + ball (features: x, y, team, role, height if known, is_taker), edges fully connected, D2 symmetry augmentation (horizontal reflection). Trained on Arteta-era Arsenal corners only; small-data tricks: mirror augmentation, shared weights across nodes, strong regularisation, and recency weighting across seasons.
+- **Data scarcity:** Arsenal earn around 6–7 corners per match, so roughly 250 per Premier League season and more with cups and European games. Plan for **all Arteta seasons (2019/20 onward)**, mirror augmentation, and recency weighting (no other teams, see Scope rule). Always report calibration (reliability plots, Brier score) along with accuracy. With this sample size, honest uncertainty matters more than a high accuracy number.
+- **"Predict all the possible plays":** the output is a ranked distribution over routines and zones, not one answer. The UI shows the top-k with probabilities.
+
+---
+
+## 4. Conventions
+
+- **Pitch coordinates:** metres, pitch 105 × 68. Origin at the bottom-left corner. **The attacking team always attacks toward x = 105.** Goal centre = (105, 34).
+- **Canonical corner side:** after normalising direction, mirror y (`y → 68 − y`) so **every corner is taken from the y = 0 corner flag**. Keep the original `side` field. This is the reflection symmetry from TacticAI.
+- **Zones** are defined in `src/setpiece/features/zones.py` in canonical coordinates, and only there.
+- **Frame rate:** resample all clips to 25 fps.
+- **IDs:** `match_id = YYYY-MM-DD_HOME_AWAY`, `corner_id = {match_id}_{NN}`.
+- **Kick frame** (`t=0`) is the frame where the ball first moves from the corner arc. All times are relative to it.
+- Never commit `data/raw`, `data/clips`, model weights or any video. They are covered by `.gitignore`.
+
+---
+
+## 5. Tech stack
+
+- Python 3.12, managed with **uv** (`pyproject.toml`). On this machine uv is not on PATH: run it as `python -m uv` (e.g. `python -m uv sync`, `python -m uv run pytest`).
+- Optional dependency groups: `vision`, `ml`, `app` (`python -m uv sync --extra vision`).
+- Vision: `ultralytics`, `supervision`, `opencv-python`, `roboflow/sports`, `transformers` (SigLIP), `umap-learn`, `scenedetect`.
+- Data: `pandas`, `pyarrow`, `kloppy` (standardises event and tracking formats), `statsbombpy`.
+- Viz: `mplsoccer`, `matplotlib`.
+- ML: `scikit-learn`, `lightgbm`, `torch`, `torch_geometric`, `hdbscan`.
+- App: `streamlit` for the labelling tool and the playbook/prediction UI.
+- Hardware: Windows 11, NVIDIA RTX 5070 Laptop GPU (Blackwell). Needs a PyTorch build for CUDA 12.8+ (`cu128` wheels); check `torch.cuda.is_available()` before running detection. CPU will work for clips but is slow.
+
+### Planned layout
+```
+set-piece-reader/
+├── CLAUDE.md
+├── pyproject.toml
+├── configs/                 # model paths, zone defs, thresholds (YAML)
+├── data/                    # gitignored except data/meta
+│   ├── raw/                 # full match videos (never committed)
+│   ├── clips/               # cut corner clips
+│   ├── tracks/              # stage 2–4 outputs per clip (parquet)
+│   ├── corners/             # stage 5 per-corner JSON
+│   ├── public/              # downloaded open datasets
+│   └── meta/                # lineups, player info (footedness, height), corners_index.csv
+├── models/                  # weights (gitignored)
+├── src/setpiece/
+│   ├── ingest/              # clip cutting, shot-boundary, wide-view filter
+│   ├── vision/              # detect, track, ball, team, jersey
+│   ├── calib/               # pitch keypoints, homography, smoothing
+│   ├── features/            # zones, taker, swing, runs, defence scheme
+│   ├── playbook/            # alignment, clustering, routine reports
+│   ├── predict/             # baseline GBM, GNN, evaluation
+│   └── viz/                 # 2D radar, animated replays, playbook diagrams
+├── apps/
+│   ├── labeler.py           # streamlit: fix IDs, mark kick frame, verify zones
+│   └── dashboard.py         # streamlit: playbook + live prediction
+├── notebooks/
+└── tests/
+```
+
+---
+
+## 6. Data sources
+
+| Source | What it gives | Use |
+|---|---|---|
+| Match video (own or licensed) | Raw input for the vision pipeline | Arsenal corners |
+| **StatsBomb Open Data** (github.com/statsbomb/open-data) | Free event data; **360 freeze frames** (positions of visible players at each event) for some competitions (e.g. recent Euros and World Cups); full-season event data for some older league seasons | Not used for tactics (no Arteta Arsenal 360 data). Format reference only |
+| **PFF FC World Cup 2022** (public release) | Full broadcast tracking + events for every WC 2022 match | Not used for tactics. Optional: sanity-test the feature code on true tracking |
+| **SkillCorner open data** | Broadcast tracking for a handful of matches | Testing the pipeline against tracking derived from broadcast |
+| **Metrica Sports sample data** | Full tracking + events for sample matches | Unit tests and prototyping |
+| **SoccerNet** (GSR, calibration, action spotting, jersey) | Labelled broadcast data and models | Training and benchmarking the vision stages; corner timestamps |
+| **Roboflow Universe** football datasets | Player, ball and pitch-keypoint labels | Fine-tuning detectors |
+| Public analysis (The Analyst, club and league sites) | Takers, tendencies, totals | Sanity-checking our numbers; priors |
+
+Key insight: **the vision pipeline and the analysis pipeline can be built in parallel.** The feature, playbook and prediction code is developed against hand-built/synthetic corners in the canonical schema while the vision stage matures. Vision then becomes "produce data in the same format." All real corner data is Arteta-era Arsenal (see Scope rule).
+
+---
+
+## 7. Roadmap
+
+### Phase 0: Setup
+- [x] `uv init`, dependencies, `.gitignore` (data, models, video), basic package skeleton.
+- [ ] Coordinate and zone conventions coded in `features/zones.py` with tests.
+
+### Phase 1: Corner reading engine (no vision yet)
+- [ ] Per-corner schema + Arteta scope guard.
+- [ ] Feature extraction (side, swing, zones, first contact, counts, runs, defence scheme) tested on synthetic corners.
+- [ ] 2D corner viz with mplsoccer.
+- [ ] Manual-entry path: corners index CSV for Arteta-era matches.
+- **Exit:** synthetic and hand-entered corners render as 2D diagrams with correct features.
+
+### Phase 2: Vision v0 on Arsenal clips
+- [ ] Collect 20–30 Arsenal corner clips + timestamps.
+- [ ] Wide-shot filter → YOLO detection → ByteTrack → pitch keypoints → homography → 2D radar video.
+- [ ] Streamlit labeller to fix IDs, mark the kick frame and confirm delivery zone.
+- **Exit:** a clip goes in and a 2D animated replay comes out, with re-projection error < ~1 m in the box for most frames.
+
+### Phase 3: Reading the corner
+- [ ] Ball tracking + delivery classification (short / in / out).
+- [ ] Run classification (rule-based v1).
+- [ ] Defensive scheme estimation.
+- **Exit:** auto-generated JSON matches manual labels on ≥ 80% of fields on a held-out set.
+
+### Phase 4: Arsenal playbook
+- [ ] Scale to 1–2+ seasons of Arsenal corners.
+- [ ] Role alignment + clustering → named routines.
+- [ ] Playbook report (per routine: diagram, frequency, targets, success).
+
+### Phase 5: Prediction
+- [ ] LightGBM baseline from setup features (leave-one-match-out CV).
+- [ ] GNN (TacticAI-style) trained on Arteta-era Arsenal corners only.
+- [ ] Dashboard: load a setup frame → ranked routines, zones, targets.
+- **Exit:** beats simple baselines (taker's historical zone frequency) on log-loss, with good calibration.
+
+### Phase 6: Generalise
+- [ ] Opponent-specific predictions; Arsenal's defensive corners (Arteta era only).
+
+---
+
+## 8. Known hard problems (expect these)
+
+1. **Broadcast cuts and replays.** Many corners have only a few seconds of usable wide shot. Detect and use only those frames. Store a quality score per corner.
+2. **Occlusion in the box.** 15+ players packed together. Expect ID switches. Use the tagging tool and re-ID, and rely on the setup frame, which is the cleanest moment.
+3. **Off-screen players.** The wide shot may not show the edge of the box or the short option. Mark them as `unknown`, never `absent`.
+4. **Ball in the air.** Image-to-pitch homography is only valid on the ground. A ball in flight projects to the wrong place. Use **first contact location** (feet/head of the contacting player) as the target zone, and use the image-space trajectory only for swing direction.
+5. **Small sample size.** Use mirroring, recency weighting, simple models first, and leave-one-match-out validation (never random splits: corners in the same match are correlated).
+6. **Squad changes.** Takers and targets change between seasons. Store player identity, and also store **role** (e.g. "primary aerial target") so models generalise across personnel changes.
+7. **Legal.** Use footage the user has rights to, keep it local, and never redistribute clips. Publish only derived 2D data and diagrams.
+
+---
+
+## 9. Working rules for Claude in this repo
+
+- Follow the conventions in Section 4. If a change needs a new convention, add it here first.
+- Each stage reads and writes files on disk. Don't couple stages in memory.
+- Visual sanity checks matter more than metrics early on. When changing vision or calibration code, render an overlay/radar frame and look at it.
+- Add a test for every feature-extraction rule (zones, swing, short-corner logic) using hand-built toy setups.
+- Keep this file current: tick roadmap boxes and update Status.
+
+---
+
+## 10. Status
+
+- **2026-12-11:** Research done, guide written. Next step: Phase 0 (project skeleton, conventions, zones).
