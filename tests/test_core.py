@@ -62,3 +62,14 @@ def test_corner_record_scope_and_derived_fields(tmp_path):
     assert CornerRecord.load(tmp_path / "c.json") == rec
     with pytest.raises((OutOfScopeError, ValueError)):
         CornerRecord(corner_id="2019-05-01_ARS_X_01", match_id="2019-05-01_ARS_BHA", side="L")
+
+
+def test_real_and_synthetic_never_mix():
+    from setpiece.schema import check_sources
+
+    real = CornerRecord(corner_id="2024-01-01_ARS_LIV_01", match_id="2024-01-01_ARS_LIV", side="R")
+    syn = real.model_copy(update={"corner_id": "2024-01-01_ARS_LIV_02", "source": "synthetic"})
+    assert check_sources([real]) == "real"
+    assert check_sources([syn]) == "synthetic"
+    with pytest.raises(ValueError, match="mix"):
+        check_sources([real, syn])

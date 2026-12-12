@@ -191,7 +191,9 @@ set-piece-reader/
 │   ├── clips/               # cut corner clips
 │   ├── tracks/              # stage 2–4 outputs per clip (parquet)
 │   ├── corners/             # stage 5 per-corner JSON
-│   ├── public/              # downloaded open datasets
+│   ├── labels/              # labeller edit logs (*.edits.json are committed)
+│   ├── synthetic/           # generated test corners (source="synthetic")
+│   ├── public/              # downloaded open datasets / sample clips (vision testing only)
 │   └── meta/                # lineups, player info (footedness, height), corners_index.csv
 ├── models/                  # weights (gitignored)
 ├── src/setpiece/
@@ -204,7 +206,9 @@ set-piece-reader/
 │   └── viz/                 # 2D radar, animated replays, playbook diagrams
 ├── apps/
 │   ├── labeler.py           # streamlit: fix IDs, mark kick frame, verify zones
-│   └── dashboard.py         # streamlit: playbook + live prediction
+│   └── dashboard.py         # (planned) streamlit: playbook + live prediction
+├── scripts/                 # one-off tools (make_synthetic_season.py)
+├── outputs/                 # gitignored: overlays, playbook reports, smoke tests
 ├── notebooks/
 └── tests/
 ```
@@ -243,23 +247,23 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 
 ### Phase 2: Vision v0 on Arsenal clips
 - [ ] Collect 20–30 Arsenal corner clips + timestamps.
-- [ ] Wide-shot filter → YOLO detection → ByteTrack → pitch keypoints → homography → 2D radar video.
-- [ ] Streamlit labeller to fix IDs, mark the kick frame and confirm delivery zone.
+- [x] Wide-shot filter → YOLO detection → ByteTrack → pitch keypoints → homography → 2D radar video. *(built; validated on synthetic/sample data only)*
+- [x] Streamlit labeller to fix IDs, mark the kick frame and confirm delivery zone. *(built; validated on synthetic/sample data only)*
 - **Exit:** a clip goes in and a 2D animated replay comes out, with re-projection error < ~1 m in the box for most frames.
 
 ### Phase 3: Reading the corner
-- [ ] Ball tracking + delivery classification (short / in / out).
-- [ ] Run classification (rule-based v1).
-- [ ] Defensive scheme estimation.
+- [x] Ball tracking + delivery classification (short / in / out). *(built; validated on synthetic/sample data only)*
+- [x] Run classification (rule-based v1). *(built; validated on synthetic/sample data only)*
+- [x] Defensive scheme estimation. *(built; validated on synthetic/sample data only)*
 - **Exit:** auto-generated JSON matches manual labels on ≥ 80% of fields on a held-out set.
 
 ### Phase 4: Arsenal playbook
 - [ ] Scale to 1–2+ seasons of Arsenal corners.
-- [ ] Role alignment + clustering → named routines.
-- [ ] Playbook report (per routine: diagram, frequency, targets, success).
+- [x] Role alignment + clustering → named routines. *(built; validated on synthetic/sample data only)*
+- [x] Playbook report (per routine: diagram, frequency, targets, success). *(built; validated on synthetic/sample data only)*
 
 ### Phase 5: Prediction
-- [ ] LightGBM baseline from setup features (leave-one-match-out CV).
+- [x] LightGBM baseline from setup features (leave-one-match-out CV). *(built; validated on synthetic/sample data only)*
 - [ ] GNN (TacticAI-style) trained on Arteta-era Arsenal corners only.
 - [ ] Dashboard: load a setup frame → ranked routines, zones, targets.
 - **Exit:** beats simple baselines (taker's historical zone frequency) on log-loss, with good calibration.
@@ -281,6 +285,29 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 
 ---
 
+## 8b. Command reference
+
+All commands run from the repo root with the project venv (`.venv/Scripts/python.exe`, shown as `py`).
+
+| Step | Command |
+|---|---|
+| Install everything | `python -m uv sync --extra vision --extra ml --extra app --group dev` |
+| Tests | `py -m pytest -q` |
+| Check the corners index | `py -m setpiece.cli check-index data/meta/corners_index.csv` |
+| Cut a corner clip | `setpiece.ingest.clips.cut_corner_clip(video, t_seconds, out)` |
+| Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --side L --attacking-right --out data/tracks/X.parquet` |
+| Calibration check | `py -m setpiece.viz.overlay data/clips/X.mp4 data/tracks/X.parquet --side L --attacking-right --out outputs/X_overlay.mp4 --frame 100 --still outputs/X.jpg` |
+| Label / verify | `py -m streamlit run apps/labeler.py` (demo mode works with no data) |
+| Draw a corner | `py -m setpiece.cli plot-corner data/corners/X.json out.png --true-side` |
+| Animate tracks | `py -m setpiece.cli animate data/tracks/X.parquet out.gif` |
+| Synthetic season | `py scripts/make_synthetic_season.py --n 200 --out data/synthetic/corners` |
+| Playbook | `py -m setpiece.playbook.cli build data/corners outputs/playbook` |
+| Prediction | `py -m setpiece.predict.cli evaluate data/corners` / `train` / `predict model.pkl X.json` |
+
+Real and synthetic corners never mix: every record has `source`, and loaders refuse a mix (`schema.check_sources`).
+
+---
+
 ## 9. Working rules for Claude in this repo
 
 - Follow the conventions in Section 4. If a change needs a new convention, add it here first.
@@ -297,4 +324,9 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 - **2026-12-11:** Phase 0 and Phase 1 done; Phase 2 code written but not yet run on real video.
   - Built: conventions, scope guard, schema, reading engine (`features/`), synthetic corner generator, 2D diagrams and replays, corners index, CLI, vision pipeline (clip → tracks) on CUDA. 124 tests pass.
   - Rule thresholds are tuned **only on synthetic corners**. Expect to retune them on real tracks.
-  - **Next:** download weights (`models/README.md`), collect 20–30 Arteta-era Arsenal corner clips plus `data/meta/corners_index.csv`, run `python -m setpiece.vision.pipeline` on one clip, check the radar overlay, then build the Streamlit labeller (Phase 2).
+- **2026-12-12:** Every stage's code exists end to end; **no real Arsenal corner has been processed yet.**
+  - Weights downloaded to `models/`. The vision pipeline ran on a public Bundesliga sample clip (vision test only): 8 s of 1080p in about 1m44s on the RTX 5070, reprojection error 3.5 px, ball found in every test frame. The overlay shows lines and players landing correctly; penalty-box lines on the far side of the frame drift by a few metres.
+  - Built: labeller app (edit logs replay after vision re-runs), playbook (role alignment + clustering + report), prediction (LightGBM/logistic + leave-one-match-out CV + leakage guard), calibration overlay, `source` field that keeps real and synthetic apart. 167 tests pass.
+  - Synthetic results are **inflated**: synthetic routines use fixed templates, so setups give the routine away. Don't read anything into those scores.
+  - **Next (needs the user):** 20–30 Arteta-era Arsenal corner clips plus `data/meta/corners_index.csv`. Then: cut clips → pipeline → overlay check → label in the app → retune reading thresholds on real tracks → playbook → prediction.
+  - **Next (no user input needed):** make synthetic corners harder (per-corner variation in each routine), playbook/prediction dashboard (`apps/dashboard.py`), SigLIP team classifier, jersey OCR, better calibration (SoccerNet camera models) for the far box.

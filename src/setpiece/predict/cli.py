@@ -24,7 +24,7 @@ from setpiece.predict.models import (
     CornerPredictor,
     format_distribution,
 )
-from setpiece.schema import CornerRecord
+from setpiece.schema import CornerRecord, check_sources
 
 
 def load_records(corners_dir) -> list[CornerRecord]:
@@ -36,6 +36,8 @@ def load_records(corners_dir) -> list[CornerRecord]:
             print(f"skipping {p.name}: {e}", file=sys.stderr)
     if not records:
         raise SystemExit(f"no corner records found in {corners_dir}")
+    if check_sources(records) == "synthetic":
+        print("note: training/evaluating on SYNTHETIC corners", file=sys.stderr)
     return records
 
 

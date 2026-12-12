@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from setpiece.features.runs import RUN_TYPES
-from setpiece.schema import CornerRecord
+from setpiece.schema import CornerRecord, check_sources
 from setpiece.scope import TEAM, OutOfScopeError, require_in_scope
 
 COUNT_KEYS = ("att_in_six", "att_in_box", "att_edge_box", "att_short", "def_in_six",
@@ -35,6 +35,7 @@ def load_records(corners_dir: str | Path, pattern: str = "*.json") -> list[Corne
         if rec.team != TEAM:
             raise OutOfScopeError(f"{p.name}: team {rec.team!r} is not {TEAM}")
         records.append(rec)
+    check_sources(records)
     ids = [r.corner_id for r in records]
     dup = [c for c, n in Counter(ids).items() if n > 1]
     if dup:

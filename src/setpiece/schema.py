@@ -118,6 +118,7 @@ class CornerRecord(BaseModel):
     corner_id: str
     match_id: str
     team: str = "ARS"
+    source: Literal["real", "synthetic"] = "real"  # synthetic corners must never mix with real
     opponent: str = ""
     season: str = ""
     jover_era: bool = True
@@ -165,3 +166,14 @@ class CornerRecord(BaseModel):
         from pathlib import Path
 
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def check_sources(records: list[CornerRecord]) -> str:
+    """Refuse a mix of real and synthetic corners; return the single source in use."""
+    sources = {r.source for r in records}
+    if len(sources) > 1:
+        n_syn = sum(r.source == "synthetic" for r in records)
+        raise ValueError(
+            f"refusing to mix real and synthetic corners ({n_syn} synthetic of {len(records)})"
+        )
+    return sources.pop() if sources else "real"

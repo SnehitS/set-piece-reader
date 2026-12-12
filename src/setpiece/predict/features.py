@@ -33,6 +33,7 @@ from setpiece.schema import CornerRecord
 PRE_KICK_FIELDS = frozenset(
     {
         "corner_id",  # identifiers: used for grouping only, never as features
+        "source",
         "match_id",
         "team",
         "opponent",

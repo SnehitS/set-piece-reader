@@ -131,6 +131,7 @@ def generate_season(
                 minute=minute, score_state=int(rng.integers(-1, 3)),
                 outcome={"shot": shot, "goal": goal, "xg": xg},
             )
+            rec.source = "synthetic"
             records.append(rec)
             rows.append({"corner_id": corner_id, "flavour": flavour, "side": side,
                          "taker": taker, "scheme": scheme, "n_box": n_box,
