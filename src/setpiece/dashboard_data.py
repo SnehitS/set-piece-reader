@@ -113,7 +113,7 @@ def ensure_demo_season(out_dir: str | Path, n: int = DEMO_N, seed: int = DEMO_SE
     out.mkdir(parents=True, exist_ok=True)
     for p in list(out.glob("*.json")) + [out / "manifest.csv"]:
         p.unlink(missing_ok=True)
-    _season_module().generate_season(n=n, out_dir=out, seed=seed)
+    _season_module().generate_season(n=n, out_dir=out, seed=seed, variation=1.0)  # realistic mess
     return out
 
 

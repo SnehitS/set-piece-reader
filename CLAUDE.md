@@ -331,4 +331,13 @@ Real and synthetic corners never mix: every record has `source`, and loaders ref
   - Built: labeller app (edit logs replay after vision re-runs), playbook (role alignment + clustering + report), prediction (LightGBM/logistic + leave-one-match-out CV + leakage guard), calibration overlay, `source` field that keeps real and synthetic apart. 167 tests pass.
   - Synthetic results are **inflated**: synthetic routines use fixed templates, so setups give the routine away. Don't read anything into those scores.
   - **Next (needs the user):** 20–30 Arteta-era Arsenal corner clips plus `data/meta/corners_index.csv`. Then: cut clips → pipeline → overlay check → label in the app → retune reading thresholds on real tracks → playbook → prediction.
-  - **Next (no user input needed):** make synthetic corners harder (per-corner variation in each routine), playbook/prediction dashboard (`apps/dashboard.py`), SigLIP team classifier, jersey OCR, better calibration (SoccerNet camera models) for the far box.
+- **2026-12-12 (later):** Added the batch runner (`py -m setpiece.batch`), automatic inference of side and direction, the dashboard (`apps/dashboard.py`) and `docs/DATA_COLLECTION.md`.
+  - Synthetic corners now take `variation` (0 = old easy templates; 1.0 = realistic, the default for the season script and the dashboard demo): jittered setups, shuffled roles, 30% disguised setups, defenders winning about 23% of first contacts, mis-hit deliveries, off-screen players.
+  - Results on 200 corners at variation 1.0, leave-one-match-out:
+    - playbook ARI 0.58
+    - target zone top-1 0.43 vs 0.25 baseline
+    - routine top-1 0.56 vs 0.36
+    - first contact barely above baseline
+    - short corners still near-trivial to predict
+  - The reading engine stays at about 95% (zone and first contact) on messy synthetic corners.
+  - **Next (no user input needed):** fit routine clusters inside each CV fold (removes slight routine-label leakage), player *roles* in the schema so predictions survive squad changes, SigLIP team classifier, jersey OCR, better far-box calibration (SoccerNet camera models), TacticAI-style GNN once real data exists.
