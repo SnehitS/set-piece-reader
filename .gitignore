@@ -26,3 +26,8 @@ runs/
 outputs/
 .env
 !models/README.md
+
+# Hand-made labels are small derived data worth versioning (no video)
+!data/labels/
+data/labels/*
+!data/labels/*.edits.json
