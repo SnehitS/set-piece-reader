@@ -11,6 +11,13 @@ Metrics per (target, method), on out-of-fold predictions:
 Probabilities are put on the label set of the whole dataset and mixed with EPS of the
 uniform distribution, so classes unseen in a training fold get small but finite mass.
 
+Learned labels are fitted per fold: role templates (features + `first_contact_role`) and,
+with routine_source='fold' (default), the routine clustering are fitted on the training
+corners of each fold only and the held-out corners are mapped onto them
+(`predict.folds`). Routine ids and role names are fold-specific, so each held-out corner
+is scored against its own fold's label; the class list is the union over folds.
+routine_source='stored' keeps the records' `routine_id` (human-named routines).
+
 Recency weighting: training corners weighted 0.5 ** ((latest training season - season) /
 half_life), e.g. half_life=2 halves the weight of a corner two seasons older.
 """
@@ -25,7 +32,8 @@ import pandas as pd
 from sklearn.model_selection import GroupKFold, LeaveOneGroupOut
 
 from setpiece.predict.baselines import BaselinePredictor
-from setpiece.predict.features import feature_frame
+from setpiece.predict.features import feature_frame, season_index
+from setpiece.predict.folds import fit_fold
 from setpiece.predict.models import TARGETS, CornerPredictor, label_frame
 from setpiece.schema import CornerRecord
 
@@ -134,25 +142,56 @@ def cross_validate(
     n_splits: int | None = None,
     recency_half_life: float | None = None,
     class_weight: str | None = None,
+    routine_source: str = "fold",
+    roles: bool = True,
+    cluster_kwargs: dict | None = None,
 ) -> CVResult:
-    """Grouped CV (by match) of every method on every target that has >= 2 classes."""
-    X = feature_frame(records)
-    Y = label_frame(records, targets)
+    """Grouped CV (by match) of every method on every target that has >= 2 classes.
+
+    roles: fit role templates per training fold (role features, `first_contact_role`).
+    routine_source: 'fold' clusters routines per training fold; 'stored' uses routine_id.
+    cluster_kwargs: passed to `cluster_corners` (e.g. {"k": 5}).
+    """
+    targets = tuple(targets)
     groups = np.array([r.match_id for r in records])
-    season = X["season_idx"].to_numpy()
+    idx = pd.Index([r.corner_id for r in records], name="corner_id")
+    fold_routines = routine_source == "fold" and "routine" in targets
+    per_fold = roles or fold_routines
+
+    folds = []  # (train, test, X_train, Y_train, X_test)
+    Y = pd.DataFrame(index=idx, columns=list(targets), dtype=object)
+    if not per_fold:
+        X_all, Y_all = feature_frame(records), label_frame(records, targets)
+        Y.loc[:, :] = Y_all.to_numpy()
+    train_labels = []
+    for train, test in split_by_match(groups, n_splits):
+        if per_fold:
+            ft = fit_fold([records[i] for i in train], roles=roles, routines=fold_routines,
+                          routine_source=routine_source, cluster_kwargs=cluster_kwargs)
+            tr, te = ft.train_records, ft.apply([records[i] for i in test])
+            Xtr, Ytr = feature_frame(tr), label_frame(tr, targets)
+            Xte, Yte = feature_frame(te), label_frame(te, targets)
+            Y.iloc[test] = Yte.to_numpy()
+        else:
+            Xtr, Ytr, Xte = X_all.iloc[train], Y_all.iloc[train], X_all.iloc[test]
+        train_labels.append(Ytr)
+        folds.append((train, test, Xtr, Ytr, Xte))
+    season = np.array([season_index(r.season) for r in records])
 
     classes = {}
     for t in targets:
-        labs = Y[t].dropna()
-        if labs.nunique() >= 2:
-            classes[t] = sorted(labs.astype(str).unique())
-    oof = {t: {m: np.full((len(X), len(c)), np.nan) for m in methods} for t, c in classes.items()}
+        labs = set(Y[t].dropna().astype(str))
+        if len(labs) >= 2:
+            for Ytr in train_labels:
+                labs |= set(Ytr[t].dropna().astype(str))
+            classes[t] = sorted(labs)
+    oof = {t: {m: np.full((len(Y), len(c)), np.nan) for m in methods} for t, c in classes.items()}
 
-    for train, test in split_by_match(groups, n_splits):
+    for train, test, Xtr, Ytr, Xte in folds:
         w = recency_weights(season[train], recency_half_life)
         for name in methods:
-            est = make_method(name, class_weight).fit_frame(X.iloc[train], Y.iloc[train], w)
-            preds = est.predict_proba_frame(X.iloc[test])
+            est = make_method(name, class_weight).fit_frame(Xtr, Ytr, w)
+            preds = est.predict_proba_frame(Xte)
             for t, cls in classes.items():
                 if t in preds:
                     c, p = preds[t]

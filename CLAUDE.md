@@ -88,7 +88,7 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 - Better later: the SoccerNet calibration models (PnLCalib, NBJW) give a full camera model and handle more frames.
 
 ### Stage 4: Team, identity and roles
-- **Team:** SigLIP crop embeddings → UMAP → KMeans (k=2), with GKs and referees separated by class. Fallback: dominant shirt colour in HSV.
+- **Team:** shirt-colour (HSV histogram) KMeans (k=2) is the default; SigLIP crop embeddings → UMAP → KMeans is available (`team.method: siglip` in `configs/vision.yaml`). On the sample clips colour was as good or better and cheaper. Re-compare on Arsenal clips. GKs and referees are separated by detector class.
 - **Attacking team:** whichever team has a player at the corner arc at kick time.
 - **Jersey number:** hard from broadcast (backs turned, small, blurred). Plan:
   1. v0: **semi-manual tagging tool.** Click a track and assign a player from the match lineup. About 2 min per corner, and it gives labelled data.
@@ -304,7 +304,7 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 | Animate tracks | `py -m setpiece.cli animate data/tracks/X.parquet out.gif` |
 | Synthetic season | `py scripts/make_synthetic_season.py --n 200 --out data/synthetic/corners` |
 | Playbook | `py -m setpiece.playbook.cli build data/corners outputs/playbook` |
-| Prediction | `py -m setpiece.predict.cli evaluate data/corners` / `train` / `predict model.pkl X.json` |
+| Prediction | `py -m setpiece.predict.cli evaluate data/corners [--routine-source fold (default) or stored]` / `train` / `predict model.pkl X.json` (roles and routines are refitted inside every training fold) |
 
 Real and synthetic corners never mix: every record has `source`, and loaders refuse a mix (`schema.check_sources`).
 
@@ -341,3 +341,6 @@ Real and synthetic corners never mix: every record has `source`, and loaders ref
     - short corners still near-trivial to predict
   - The reading engine stays at about 95% (zone and first contact) on messy synthetic corners.
   - **Next (no user input needed):** fit routine clusters inside each CV fold (removes slight routine-label leakage), player *roles* in the schema so predictions survive squad changes, SigLIP team classifier, jersey OCR, better far-box calibration (SoccerNet camera models), TacticAI-style GNN once real data exists.
+- **2026-12-12 (roles + fold-fitted labels):** Player **roles** added (Known hard problem 6). `PlayerPos` / `Run` / `Contact` have an optional `role` (old JSON still loads). Roles come from the role templates (`playbook.align.role_names`: functional names such as `FAR_POST_TARGET`, `GK_SCREEN_2`, `EDGE`, plus `TAKER` / `EXTRA`), written by `playbook.roles.assign_roles` from **setup positions only**, so setup roles are pre-kick features. The playbook report writes roles into `records/*.json`. New prediction target `first_contact_role`, plus role features (`near_*_role`, `n_att_extra`).
+  - No more label leakage in CV: `predict.folds.fit_fold` fits the role templates and routine clusters on each training fold only. Held-out corners are mapped with `RoleAlignment.transform` and `PlaybookClusters.assign` (nearest centroid). `routine_source="stored"` keeps human-named routine ids. The dashboard's leave-match-out predictor does the same.
+  - Synthetic results, 200 corners, variation 1.0, leave-one-match-out, lgbm vs global baseline: first contact by **name** top-1 0.24 vs 0.23 (log-loss skill 0.04); by **role** top-1 0.38 vs 0.23 (skill 0.18). Routine top-1 0.45 vs 0.24; target zone 0.41 vs 0.25. The role is far more predictable than the name. These are still synthetic numbers.

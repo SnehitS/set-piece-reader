@@ -9,7 +9,9 @@ Stage 6). This module holds:
 - playbook state: routines clustered on ALL loaded corners (stable routine ids), and
   per-filter routine summaries / average diagrams
 - leave-match-out training: the model shown for a known corner never saw that corner's
-  match, so a demo on a known corner is an honest out-of-sample prediction
+  match (not even through the role templates or the routine clustering, which are refitted
+  on the training corners), so a demo on a known corner is an honest out-of-sample
+  prediction
 - ranked distributions -> tidy DataFrames for bar charts
 - "most similar past corners" by `playbook.align.setup_distance`
 - cross-validation wrappers for the model-quality tab
@@ -38,6 +40,7 @@ from setpiece.playbook.cluster import (
 from setpiece.playbook.dataset import load_records
 from setpiece.predict.evaluate import METHODS, CVResult, cross_validate, recency_weights
 from setpiece.predict.features import season_index
+from setpiece.predict.folds import fit_fold
 from setpiece.predict.models import TARGET_TITLES, TARGETS, CornerPredictor, target_label
 from setpiece.schema import CornerRecord, Outcome, check_sources
 
@@ -263,7 +266,7 @@ def pretty_label(kind: str, value, routine_names: dict[str, str] | None = None) 
     if kind in ("target_zone", "zone"):
         z = ZONE_PHRASE.get(v, v)
         return z[:1].upper() + z[1:]
-    if kind == "first_contact":
+    if kind in ("first_contact", "first_contact_role"):
         return CONTACT_WORD.get(v, v)
     if kind == "shot":
         return SHOT_WORD.get(v, v)
@@ -305,17 +308,26 @@ def actual_labels(record: CornerRecord) -> dict[str, str | None]:
 
 def train_excluding_match(
     records: list[CornerRecord], exclude_match_id: str | None, model: str = "lgbm",
-    half_life: float | None = None,
+    half_life: float | None = None, routine_source: str = "fold",
 ) -> tuple[CornerPredictor, int]:
     """Fit a CornerPredictor on every corner NOT from `exclude_match_id` (leave-match-out).
 
-    Records should carry routine ids (PlaybookState.tagged) for the routine target.
+    Role templates and (routine_source='fold', default) routine clusters are fitted on the
+    training corners only. When the records carry playbook routine ids
+    (PlaybookState.tagged), each training-fold routine is renamed to the most common
+    playbook id among its corners so the UI keeps its routine names; the clustering itself
+    never sees the excluded match. routine_source='stored' trains on the stored ids as-is.
     Returns (predictor, number of training corners)."""
     train = [r for r in records if r.match_id != exclude_match_id]
     if len(train) < MIN_TRAIN:
         raise ValueError(f"only {len(train)} training corners (need {MIN_TRAIN})")
     w = recency_weights([season_index(r.season) for r in train], half_life)
-    return CornerPredictor(model=model).fit(train, w), len(train)
+    stored = {r.routine_id for r in train if r.routine_id}
+    kw = {"k": len(stored), "min_cluster_size": 2} if len(stored) >= 2 else None
+    ft = fit_fold(train, roles=False, routines=True, routine_source=routine_source,
+                  cluster_kwargs=kw, map_to_stored=True)
+    # the predictor fits its own role templates on the same training corners
+    return CornerPredictor(model=model).fit(ft.train_records, w), len(train)
 
 
 def predict_all(predictor: CornerPredictor, record: CornerRecord) -> dict[str, dict[str, float]]:
@@ -328,7 +340,8 @@ def headline(dists: dict[str, dict[str, float]], routine_names: dict[str, str] |
              ) -> str:
     """One-line summary of the most likely play."""
     parts = []
-    for t in ("short", "delivery", "target_zone", "first_contact", "routine"):
+    for t in ("short", "delivery", "target_zone", "first_contact", "first_contact_role",
+              "routine"):
         if dists.get(t):
             c, p = next(iter(dists[t].items()))
             label = pretty_label(t, c, routine_names)
@@ -449,10 +462,10 @@ METRIC_COLS = ["log_loss", "ll_skill", "brier", "top1", "top3", "ece"]
 
 def run_cross_validation(
     records: list[CornerRecord], n_splits: int | None = 5, methods=METHODS,
-    half_life: float | None = None,
+    half_life: float | None = None, routine_source: str = "fold",
 ) -> CVResult:
     return cross_validate(records, methods=tuple(methods), n_splits=n_splits,
-                          recency_half_life=half_life)
+                          recency_half_life=half_life, routine_source=routine_source)
 
 
 def metrics_table(res: CVResult) -> pd.DataFrame:
@@ -482,8 +495,8 @@ def sample_size_note(records: list[CornerRecord], source: str) -> str:
     s = (f"{n} corners from {m} matches. With this little data every score has wide "
          "uncertainty: a difference of a few hundredths in log loss between methods is "
          "within noise. Splits are by match (corners in one match are correlated). "
-         "Routine labels come from clustering all corners, so the routine target is "
-         "slightly optimistic.")
+         "Routine clusters and player-role templates are refitted on the training "
+         "corners of every fold, so held-out corners never shape their own labels.")
     if source == "synthetic":
         s += (" These are SYNTHETIC corners built from fixed routine templates: the setup "
               "gives the routine away, so scores are inflated and mean nothing for real "

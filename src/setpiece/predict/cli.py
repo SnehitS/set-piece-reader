@@ -62,6 +62,7 @@ def _evaluate(args) -> int:
         n_splits=args.splits,
         recency_half_life=args.half_life,
         class_weight=args.class_weight,
+        routine_source=args.routine_source,
     )
     with pd.option_context("display.width", 140, "display.max_columns", 20):
         print(res.metrics.round(3).to_string(index=False))
@@ -104,6 +105,9 @@ def main(argv=None) -> int:
     ev.add_argument("--methods", default=",".join(METHODS))
     ev.add_argument("--half-life", type=float, default=None)
     ev.add_argument("--class-weight", choices=["balanced"], default=None)
+    ev.add_argument("--routine-source", choices=["fold", "stored"], default="fold",
+                    help="routine labels: cluster per training fold (default) or use the "
+                         "records' stored routine_id (human-named routines)")
     ev.add_argument("--csv", default=None)
     ev.add_argument("--plot-dir", default=None)
     ev.set_defaults(func=_evaluate)
