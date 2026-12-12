@@ -342,3 +342,28 @@ def test_pipeline_end_to_end_with_mock_models(side):
     ball = df[df["track_id"] == BALL_TRACK_ID]
     assert len(ball) == FakeScene.N and (ball["team"] == "ball").all()
     assert np.hypot(*(ball.iloc[0][["x", "y"]] - np.array([104.8, 0.4]))) < 0.3
+
+
+@pytest.mark.parametrize("side", ["R", "L"])
+def test_pipeline_infers_side_and_direction(side):
+    scene = FakeScene(side)
+    df = frames_to_tracks(
+        scene.frames(), scene.detector, scene.keypoints, side=None, attacking_right=None,
+        cfg=load_config(),
+    )
+    assert df.attrs["side"] == side
+    assert df.attrs["attacking_right"] is True
+    assert set(df.attrs["inferred"]) == {"side", "attacking_right"}
+    ball = df[df["track_id"] == BALL_TRACK_ID]
+    assert np.hypot(*(ball.iloc[0][["x", "y"]] - np.array([104.8, 0.4]))) < 0.3
+
+
+def test_infer_helpers():
+    from setpiece.vision.pipeline import infer_attacking_right, infer_side
+
+    assert infer_attacking_right(np.array([[90.0, 30], [99, 40], [10, 5]]))
+    assert not infer_attacking_right(np.array([[10.0, 30], [5, 40], [90, 5]]))
+    ball = np.array([[104.5, 67.0], [104.0, 66.5], [np.nan, np.nan]])
+    assert infer_side(ball, np.empty((0, 2))) == "L"
+    players = np.array([[104.5, 1.0], [95, 34]])
+    assert infer_side(np.empty((0, 2)), players) == "R"

@@ -151,6 +151,37 @@ def estimate_kick_frame(
     return None
 
 
+def infer_attacking_right(xy_broadcast: np.ndarray) -> bool:
+    """At a corner nearly everyone is near the goal being attacked: if the median projected
+    player position is in the right half of the broadcast pitch frame, the attack goes right."""
+    x = xy_broadcast[:, 0]
+    x = x[np.isfinite(x)]
+    if len(x) == 0:
+        raise ValueError("cannot infer attacking direction: no projected positions")
+    return bool(np.median(x) > PITCH_LENGTH / 2)
+
+
+def infer_side(
+    ball_xy: np.ndarray, player_xy: np.ndarray, radius: float = 6.0
+) -> Side:
+    """Corner side from where the ball (else the nearest player) sits by a flag, in the
+    normalised frame (attack toward x = 105). Flag at high y = LEFT corner."""
+    flags = {"L": np.array(corner_flag("L")), "R": np.array(corner_flag("R"))}
+    b = ball_xy[np.isfinite(ball_xy).all(axis=1)]
+    votes = {"L": 0, "R": 0}
+    for s_, f in flags.items():
+        if len(b):
+            votes[s_] = int((np.hypot(*(b - f).T) <= radius).sum())
+    if votes["L"] != votes["R"]:
+        return "L" if votes["L"] > votes["R"] else "R"
+    p = player_xy[np.isfinite(player_xy).all(axis=1)]
+    if len(p) == 0:
+        raise ValueError("cannot infer corner side: no ball or player positions")
+    dl = np.hypot(*(p - flags["L"]).T).min()
+    dr = np.hypot(*(p - flags["R"]).T).min()
+    return "L" if dl < dr else "R"
+
+
 def _kinds(dets: sv.Detections) -> np.ndarray:
     return np.asarray(dets.data.get(KIND_KEY, np.full(len(dets), "", dtype=object))).astype(str)
 
@@ -159,8 +190,8 @@ def frames_to_tracks(
     frames: Iterable[np.ndarray],
     detector: FrameDetector,
     keypoint_model: KeypointModel,
-    side: Side,
-    attacking_right: bool,
+    side: Side | None,
+    attacking_right: bool | None,
     kick_frame: int | None = None,
     cfg: dict[str, Any] | None = None,
     ball_detector: FrameDetector | None = None,
@@ -170,6 +201,8 @@ def frames_to_tracks(
 
     If `homographies_out` is a list, the per-frame image -> pitch homographies (in the
     broadcast pitch frame, before direction normalising) are appended to it.
+    `side` / `attacking_right` may be None: they are then inferred from where the players
+    stand (attacking direction) and where the ball waits by a corner flag (side).
     """
     cfg = cfg or load_config()
     fps = float(cfg["fps"])
@@ -277,12 +310,22 @@ def frames_to_tracks(
     with np.errstate(invalid="ignore"):
         oob = (xy[:, 0] < -m) | (xy[:, 0] > PITCH_LENGTH + m) | (xy[:, 1] < -m) | (xy[:, 1] > PITCH_WIDTH + m)
     xy[oob] = np.nan  # wild projections (bad homography, detections in the stands)
+    inferred: dict[str, Any] = {}
+    if attacking_right is None:
+        players_xy = xy[(df["kind"] != "ball").to_numpy()]
+        attacking_right = infer_attacking_right(players_xy)
+        inferred["attacking_right"] = attacking_right
     xy_n = normalise_direction(xy, attacking_right)
     df["xn"], df["yn"] = xy_n[:, 0], xy_n[:, 1]
 
     # one kind per track (majority over its detections)
     df["kind"] = df.groupby("track_id")["kind"].transform(lambda s: s.mode().iloc[0])
 
+    if side is None:
+        is_ball = (df["kind"] == "ball").to_numpy()
+        early = (df["frame"] <= (kick_frame if kick_frame is not None else n)).to_numpy()
+        side = infer_side(xy_n[is_ball & early], xy_n[~is_ball & early])
+        inferred["side"] = side
     flag = corner_flag(side)
     if kick_frame is None:
         ball_xy = np.full((n, 2), np.nan)
@@ -321,6 +364,9 @@ def frames_to_tracks(
         wide_frames=float(mask.mean()),
         mean_reproj_px=float(np.nanmean(reproj)) if np.isfinite(reproj).any() else float("nan"),
         out_of_bounds=int(oob.sum()),
+        side=side,
+        attacking_right=bool(attacking_right),
+        inferred=sorted(inferred),
     )
     if homographies_out is not None:  # image -> broadcast-pitch H per frame (None = unusable)
         homographies_out.extend(Hs)
@@ -389,8 +435,8 @@ def build_models(
 
 def clip_to_tracks(
     clip_path: str | Path,
-    side: Side,
-    attacking_right: bool,
+    side: Side | None,
+    attacking_right: bool | None,
     kick_frame: int | None = None,
     config: str | Path | dict[str, Any] | None = None,
     homographies_out: list | None = None,
@@ -440,9 +486,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Corner clip -> tracks table (canonical pitch metres).")
     p.add_argument("clip", type=Path)
     p.add_argument(
-        "--side", choices=["L", "R"], required=True, help="corner side for the attacking team"
+        "--side", choices=["L", "R"], default=None,
+        help="corner side for the attacking team (default: inferred from the ball at the flag)",
     )
-    direction = p.add_mutually_exclusive_group(required=True)
+    direction = p.add_mutually_exclusive_group()
     direction.add_argument(
         "--attacking-right",
         dest="attacking_right",
@@ -450,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         help="attacking team attacks toward the right of the broadcast image",
     )
     direction.add_argument("--attacking-left", dest="attacking_right", action="store_false")
+    p.set_defaults(attacking_right=None)  # None = infer from where the players stand
     p.add_argument("--kick-frame", type=int, default=None)
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--out", type=Path, required=True)
@@ -465,7 +513,10 @@ def main(argv: list[str] | None = None) -> int:
     save_homographies(homography_path(a.out), Hs)
     print(
         f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']}, "
-        f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px -> {a.out}"
+        f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px, "
+        f"side {df.attrs['side']}, attacking {'right' if df.attrs['attacking_right'] else 'left'}"
+        f"{' (inferred: ' + ', '.join(df.attrs['inferred']) + ')' if df.attrs['inferred'] else ''}"
+        f" -> {a.out}"
     )
     return 0
 
