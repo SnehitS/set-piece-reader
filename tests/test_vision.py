@@ -309,6 +309,14 @@ class FakeScene:
         return img, np.where(vis, 0.9, 0.0)
 
 
+def colour_cfg() -> dict:
+    """Config with the colour team classifier (the SigLIP path is tested with a fake embedder
+    in test_team_siglip.py, so no model is downloaded here)."""
+    cfg = load_config()
+    cfg["team"] = {**cfg.get("team", {}), "method": "colour"}
+    return cfg
+
+
 @pytest.mark.parametrize("side", ["R", "L"])
 def test_pipeline_end_to_end_with_mock_models(side):
     scene = FakeScene(side)
@@ -318,7 +326,7 @@ def test_pipeline_end_to_end_with_mock_models(side):
         scene.keypoints,
         side=side,
         attacking_right=True,
-        cfg=load_config(),
+        cfg=colour_cfg(),
     )
     validate_tracks(df)
     assert set(df["kind"]) == {"player", "goalkeeper", "referee", "ball"}
@@ -349,7 +357,7 @@ def test_pipeline_infers_side_and_direction(side):
     scene = FakeScene(side)
     df = frames_to_tracks(
         scene.frames(), scene.detector, scene.keypoints, side=None, attacking_right=None,
-        cfg=load_config(),
+        cfg=colour_cfg(),
     )
     assert df.attrs["side"] == side
     assert df.attrs["attacking_right"] is True

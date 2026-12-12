@@ -48,10 +48,9 @@ from setpiece.vision.detect import (
 )
 from setpiece.vision.team import (
     attacking_cluster,
-    colour_feature,
+    classify_crops,
     goalkeeper_team,
-    kmeans,
-    torso_crop,
+    make_team_classifier,
     vote_per_track,
 )
 from setpiece.vision.track import PlayerTracker, interpolate_tracks
@@ -95,6 +94,8 @@ DEFAULTS: dict[str, Any] = {
         "wide_shot_fraction": 0.5,
     },
     "kick": {"arc_radius_m": 3.0, "confirm_frames": 3, "default_s": 8.0},
+    # colour won the broadcast-sample comparison (see configs/vision.yaml); siglip is opt-in
+    "team": {"method": "colour", "siglip": {}},
 }
 
 KICK_SEARCH_FRAMES = 50  # team decision uses player positions within 2 s of the kick
@@ -217,8 +218,11 @@ def frames_to_tracks(
     raw_H: list[np.ndarray | None] = []
     reproj: list[float] = []
     obs: list[dict[str, Any]] = []
-    feats: list[np.ndarray] = []
+    team_clf = make_team_classifier(cfg.get("team"), cfg.get("device", "auto"))
+    crops: list[np.ndarray] = []  # sampled player crops for the team classifier
     feat_rows: list[int] = []
+    seen: dict[int, int] = {}  # track id -> player observations so far
+    kept: dict[int, int] = {}  # track id -> crops stored
 
     shot = 0
     for i, frame in enumerate(frames):
@@ -252,9 +256,15 @@ def frames_to_tracks(
         tkinds = _kinds(tracked)
         conf = tracked.confidence if tracked.confidence is not None else np.ones(len(tracked))
         for j in range(len(tracked)):
+            tid = int(tracked.tracker_id[j])
             if tkinds[j] == "player":
-                feats.append(colour_feature(torso_crop(frame, tracked.xyxy[j])))
-                feat_rows.append(len(obs))
+                k = seen.get(tid, 0)
+                seen[tid] = k + 1
+                cap = team_clf.max_per_track
+                if k % team_clf.sample_every == 0 and (cap is None or kept.get(tid, 0) < cap):
+                    kept[tid] = kept.get(tid, 0) + 1
+                    crops.append(team_clf.crop(frame, tracked.xyxy[j]))
+                    feat_rows.append(len(obs))
             obs.append(
                 {
                     "frame": i,
@@ -338,7 +348,7 @@ def frames_to_tracks(
             kick_frame = min(n - 1, round(cfg["kick"]["default_s"] * fps))
             warnings.warn(f"kick frame not found from the ball; using default frame {kick_frame}")
 
-    df["team"] = _assign_teams(df, np.asarray(feats), kick_frame, flag)
+    df["team"] = _assign_teams(df, crops, kick_frame, flag, team_clf)
 
     xy_c = to_canonical(df[["xn", "yn"]].to_numpy(), side)
     out = pd.DataFrame(
@@ -374,7 +384,11 @@ def frames_to_tracks(
 
 
 def _assign_teams(
-    df: pd.DataFrame, feats: np.ndarray, kick_frame: int, flag: tuple[float, float]
+    df: pd.DataFrame,
+    crops: list[np.ndarray],
+    kick_frame: int,
+    flag: tuple[float, float],
+    team_clf: Any,
 ) -> pd.Series:
     team = pd.Series("unknown", index=df.index, dtype=object)
     team[df["kind"] == "referee"] = "ref"
@@ -387,7 +401,7 @@ def _assign_teams(
     players = df[(df["kind"] == "player") & (df["feat_idx"] >= 0)]
     if len(players) < 2:
         return team
-    labels = kmeans(feats[players["feat_idx"].to_numpy()], k=2)
+    labels = classify_crops(team_clf, [crops[i] for i in players["feat_idx"].to_numpy()])
     track_cluster = vote_per_track(players["track_id"].to_numpy(), labels)
 
     near = df[(df["kind"] == "player") & np.isfinite(df["xn"])]

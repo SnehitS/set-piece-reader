@@ -23,6 +23,8 @@ vision = [
     "torch>=2.7",
     "torchvision>=0.22",
     "lap>=0.5.12",  # required by the Ultralytics ByteTrack used in vision/track.py
+    "transformers>=4.45",  # SigLIP crop embeddings for the team classifier (vision/team.py)
+    "umap-learn>=0.5.6",   # UMAP reduction of those embeddings before KMeans
 ]
 ml = [
     "scikit-learn>=1.5",
@@ -51,6 +53,8 @@ packages = ["src/setpiece"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: needs downloaded model weights or long runtime (deselected by default; run with -m slow)"]
+addopts = "-m 'not slow'"
 
 [tool.ruff]
 line-length = 100

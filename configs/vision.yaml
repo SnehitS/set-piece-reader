@@ -53,3 +53,20 @@ kick:
   arc_radius_m: 3.0           # ball leaving this radius around the flag = kick
   confirm_frames: 3           # consecutive observations outside the radius to confirm
   default_s: 8.0              # fallback kick time (clip start + 8 s, matching cut_corner_clip)
+
+team:
+  # colour: HSV torso histograms -> KMeans(2). Default: on two public broadcast samples
+  #   (60 frames each) it was as good as or better than SigLIP at track level, and ~free.
+  # siglip: SigLIP crop embeddings -> UMAP(3) -> KMeans(2) (Roboflow `sports` TeamClassifier).
+  #   Try it when kits are close in colour. Falls back to colour, with a warning, when
+  #   transformers / umap-learn are missing or the weights cannot be loaded.
+  method: colour
+  siglip:
+    model_id: google/siglip-base-patch16-224
+    cache_dir: models/hf      # Hugging Face cache (gitignored via models/*)
+    batch_size: 64
+    n_components: 3           # UMAP dims
+    crop: torso               # torso | box (whole detection, as Roboflow; picks up ad boards)
+    sample_every: 5           # embed every 5th observation of each track
+    max_per_track: 20         # at most this many crops per track
+    max_fit: 1000             # at most this many crops to fit UMAP + KMeans
