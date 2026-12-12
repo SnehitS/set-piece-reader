@@ -206,7 +206,7 @@ set-piece-reader/
 │   └── viz/                 # 2D radar, animated replays, playbook diagrams
 ├── apps/
 │   ├── labeler.py           # streamlit: fix IDs, mark kick frame, verify zones
-│   └── dashboard.py         # (planned) streamlit: playbook + live prediction
+│   └── dashboard.py         # streamlit: playbook, corner explorer, prediction, model quality
 ├── scripts/                 # one-off tools (make_synthetic_season.py)
 ├── outputs/                 # gitignored: overlays, playbook reports, smoke tests
 ├── notebooks/
@@ -265,7 +265,7 @@ Key insight: **the vision pipeline and the analysis pipeline can be built in par
 ### Phase 5: Prediction
 - [x] LightGBM baseline from setup features (leave-one-match-out CV). *(built; validated on synthetic/sample data only)*
 - [ ] GNN (TacticAI-style) trained on Arteta-era Arsenal corners only.
-- [ ] Dashboard: load a setup frame → ranked routines, zones, targets.
+- [x] Dashboard: load a setup frame → ranked routines, zones, targets. *(built; validated on synthetic data only)*
 - **Exit:** beats simple baselines (taker's historical zone frequency) on log-loss, with good calibration.
 
 ### Phase 6: Generalise
@@ -298,6 +298,7 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 | Everything for new corners | `py -m setpiece.batch` (index → clips → tracks → overlay stills → drafts in `data/corners_auto/`). See `docs/DATA_COLLECTION.md` |
 | Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --out data/tracks/X.parquet` (side/direction inferred unless given) |
 | Calibration check | `py -m setpiece.viz.overlay data/clips/X.mp4 data/tracks/X.parquet --side L --attacking-right --out outputs/X_overlay.mp4 --frame 100 --still outputs/X.jpg` |
+| Dashboard | `py -m streamlit run apps/dashboard.py` (synthetic demo when `data/corners` is empty) |
 | Label / verify | `py -m streamlit run apps/labeler.py` (demo mode works with no data) |
 | Draw a corner | `py -m setpiece.cli plot-corner data/corners/X.json out.png --true-side` |
 | Animate tracks | `py -m setpiece.cli animate data/tracks/X.parquet out.gif` |
