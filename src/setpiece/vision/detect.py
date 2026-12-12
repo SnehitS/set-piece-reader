@@ -82,11 +82,22 @@ class YoloDetector:
         self.class_map = dict(class_names or DEFAULT_CLASS_NAMES)
         self.device = resolve_device(device)
 
+    def predict(self, images: list[np.ndarray]) -> list[sv.Detections]:
+        """Batched prediction over several images (e.g. tiles of one frame)."""
+        results = self.model.predict(
+            images,
+            conf=self.conf,
+            iou=self.iou,
+            imgsz=self.imgsz,
+            device=self.device,
+            verbose=False,
+        )
+        return [
+            with_kinds(sv.Detections.from_ultralytics(r), r.names, self.class_map) for r in results
+        ]
+
     def __call__(self, frame: np.ndarray) -> sv.Detections:
-        res = self.model.predict(
-            frame, conf=self.conf, iou=self.iou, imgsz=self.imgsz, device=self.device, verbose=False
-        )[0]
-        return with_kinds(sv.Detections.from_ultralytics(res), res.names, self.class_map)
+        return self.predict([frame])[0]
 
 
 class TiledBallDetector:
@@ -109,17 +120,41 @@ class TiledBallDetector:
         self.detector = YoloDetector(
             weights, conf=conf, imgsz=imgsz, class_names=class_names, device=device
         )
-        self.slicer = (
-            sv.InferenceSlicer(
-                callback=self.detector, slice_wh=tuple(slice_wh), overlap_wh=tuple(overlap_wh)
-            )
-            if tiled
-            else None
-        )
+        self.tiled = tiled
+        self.slice_wh = (int(slice_wh[0]), int(slice_wh[1]))
+        self.overlap_wh = (int(overlap_wh[0]), int(overlap_wh[1]))
 
     def __call__(self, frame: np.ndarray) -> sv.Detections:
-        dets = self.slicer(frame) if self.slicer is not None else self.detector(frame)
-        return best_ball(dets)
+        if not self.tiled:
+            return best_ball(self.detector(frame))
+        offsets = tile_offsets(frame.shape[1], frame.shape[0], self.slice_wh, self.overlap_wh)
+        sw, sh = self.slice_wh
+        tiles = [frame[y : y + sh, x : x + sw] for x, y in offsets]
+        found = []
+        for (x, y), dets in zip(offsets, self.detector.predict(tiles)):
+            if len(dets):
+                dets.xyxy = dets.xyxy + np.array([x, y, x, y], dtype=dets.xyxy.dtype)
+                found.append(dets)
+        return best_ball(sv.Detections.merge(found)) if found else sv.Detections.empty()
+
+
+def tile_offsets(
+    width: int, height: int, slice_wh: tuple[int, int], overlap_wh: tuple[int, int]
+) -> list[tuple[int, int]]:
+    """Top-left corners of overlapping tiles covering the whole image (last tile flush to edge)."""
+
+    def axis(size: int, tile: int, overlap: int) -> list[int]:
+        if size <= tile:
+            return [0]
+        step = max(1, tile - overlap)
+        starts = list(range(0, size - tile, step)) + [size - tile]
+        return sorted(set(starts))
+
+    return [
+        (x, y)
+        for y in axis(height, slice_wh[1], overlap_wh[1])
+        for x in axis(width, slice_wh[0], overlap_wh[0])
+    ]
 
 
 def best_ball(dets: sv.Detections) -> sv.Detections:

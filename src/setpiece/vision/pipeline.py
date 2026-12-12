@@ -164,8 +164,13 @@ def frames_to_tracks(
     kick_frame: int | None = None,
     cfg: dict[str, Any] | None = None,
     ball_detector: FrameDetector | None = None,
+    homographies_out: list | None = None,
 ) -> pd.DataFrame:
-    """Core pipeline on an iterable of BGR frames (models injected, so it is testable)."""
+    """Core pipeline on an iterable of BGR frames (models injected, so it is testable).
+
+    If `homographies_out` is a list, the per-frame image -> pitch homographies (in the
+    broadcast pitch frame, before direction normalising) are appended to it.
+    """
     cfg = cfg or load_config()
     fps = float(cfg["fps"])
     kp_conf = cfg["keypoints"]["conf"]
@@ -268,6 +273,10 @@ def frames_to_tracks(
     for f, idx in df.groupby("frame").indices.items():
         if Hs[f] is not None:
             xy[idx] = project_points(Hs[f], df.loc[idx, ["u", "v"]].to_numpy())
+    m = float(hcfg.get("max_out_of_bounds_m", 5.0))
+    with np.errstate(invalid="ignore"):
+        oob = (xy[:, 0] < -m) | (xy[:, 0] > PITCH_LENGTH + m) | (xy[:, 1] < -m) | (xy[:, 1] > PITCH_WIDTH + m)
+    xy[oob] = np.nan  # wild projections (bad homography, detections in the stands)
     xy_n = normalise_direction(xy, attacking_right)
     df["xn"], df["yn"] = xy_n[:, 0], xy_n[:, 1]
 
@@ -311,7 +320,10 @@ def frames_to_tracks(
         n_frames=n,
         wide_frames=float(mask.mean()),
         mean_reproj_px=float(np.nanmean(reproj)) if np.isfinite(reproj).any() else float("nan"),
+        out_of_bounds=int(oob.sum()),
     )
+    if homographies_out is not None:  # image -> broadcast-pitch H per frame (None = unusable)
+        homographies_out.extend(Hs)
     return out
 
 
@@ -381,6 +393,7 @@ def clip_to_tracks(
     attacking_right: bool,
     kick_frame: int | None = None,
     config: str | Path | dict[str, Any] | None = None,
+    homographies_out: list | None = None,
 ) -> pd.DataFrame:
     """Run the vision stage on a corner clip and return a validated tracks table."""
     cfg = config if isinstance(config, dict) else load_config(config)
@@ -391,8 +404,36 @@ def clip_to_tracks(
         )
     detector, keypoints, ball = build_models(cfg)
     return frames_to_tracks(
-        iter_frames(clip_path), detector, keypoints, side, attacking_right, kick_frame, cfg, ball
+        iter_frames(clip_path),
+        detector,
+        keypoints,
+        side,
+        attacking_right,
+        kick_frame,
+        cfg,
+        ball,
+        homographies_out,
     )
+
+
+def homography_path(tracks_path: str | Path) -> Path:
+    """Where the CLI stores per-frame homographies next to a tracks parquet."""
+    p = Path(tracks_path)
+    return p.with_name(p.stem + ".homography.npz")
+
+
+def save_homographies(path: str | Path, Hs: list) -> None:
+    """Save per-frame homographies as an (n, 3, 3) array; NaN for frames without one."""
+    arr = np.full((len(Hs), 3, 3), np.nan)
+    for i, H in enumerate(Hs):
+        if H is not None:
+            arr[i] = H
+    np.savez_compressed(path, H=arr)
+
+
+def load_homographies(path: str | Path) -> list:
+    arr = np.load(path)["H"]
+    return [None if np.isnan(H).any() else H for H in arr]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -414,12 +455,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     try:
-        df = clip_to_tracks(a.clip, a.side, a.attacking_right, a.kick_frame, a.config)
+        Hs: list = []
+        df = clip_to_tracks(a.clip, a.side, a.attacking_right, a.kick_frame, a.config, Hs)
     except FileNotFoundError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     a.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(a.out, index=False)
+    save_homographies(homography_path(a.out), Hs)
     print(
         f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']}, "
         f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px -> {a.out}"

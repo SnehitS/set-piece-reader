@@ -31,7 +31,11 @@ class YoloPitchKeypoints:
 
     def __call__(self, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         res = self.model.predict(
-            frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False
+            frame,
+            conf=self.conf,
+            imgsz=self.imgsz,
+            device=self.device,
+            verbose=False,
         )[0]
         xy = np.zeros((N_KEYPOINTS, 2), dtype=float)
         conf = np.zeros(N_KEYPOINTS, dtype=float)

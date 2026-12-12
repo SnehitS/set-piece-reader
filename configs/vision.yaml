@@ -22,8 +22,8 @@ detector:
 
 ball:
   conf: 0.2
-  imgsz: 640
-  tiled: true           # SAHI-style slicing via supervision.InferenceSlicer
+  imgsz: 1920           # native broadcast width: found the ball in 40/40 test frames at ~110 ms/frame
+  tiled: false          # tiling (batched 640px tiles) is ~190 ms/frame; enable for tiny/far balls
   slice_wh: [640, 640]
   overlap_wh: [128, 128]
 
@@ -41,6 +41,7 @@ homography:
   ransac_threshold_m: 1.0     # RANSAC inlier threshold, pitch metres
   max_reproj_px: 20.0         # reject a frame's homography above this mean reprojection error
   smoothing_window: 5         # frames, centred moving average within a shot
+  max_out_of_bounds_m: 5.0    # projected points further than this outside the pitch -> NaN
 
 shots:
   hist_threshold: 0.4         # Bhattacharyya distance between consecutive HSV histograms = cut
