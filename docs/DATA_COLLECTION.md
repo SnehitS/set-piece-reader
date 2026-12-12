@@ -1,0 +1,67 @@
+# Collecting Arsenal corners (Arteta era)
+
+How to go from match footage to verified corners. Only Arsenal matches on or after
+20 Dec 2019 are accepted. The tools reject anything else.
+
+## 1. Footage
+
+- Use full-match or extended-highlight footage **you have the right to use**. Keep it local in
+  `data/raw/`. It is gitignored and must never be committed or redistributed.
+- The main wide broadcast camera is what the pipeline reads. Close-ups and replays are dropped
+  automatically, but a corner shown only in replay or close-up can't be read.
+- Prefer 1080p at 25 or 50 fps. Clips are resampled to 25 fps.
+- Name files `YYYY-MM-DD_HOME_AWAY_H1.mp4` / `_H2.mp4`, e.g. `2024-11-23_ARS_NFO_H1.mp4`.
+
+## 2. Log each Arsenal corner in `data/meta/corners_index.csv`
+
+Copy the header from `data/meta/corners_index.example.csv` (or run
+`py -m setpiece.cli index-template data/meta/corners_index.csv`). One row per corner:
+
+| column | what to write |
+|---|---|
+| match_id | `YYYY-MM-DD_HOME_AWAY`, 3-letter codes, e.g. `2024-11-23_ARS_NFO` |
+| corner_no | 1, 2, 3... in match order |
+| half | 1 or 2 |
+| video_time | time **in the video file** when the ball is kicked (`mm:ss` or `hh:mm:ss`) |
+| video_file | file name inside `data/raw/` |
+| side | `L` or `R` as seen by Arsenal facing the goal they attack (flag on their left = `L`) |
+| taker | e.g. `Rice` |
+| taker_foot | `R` or `L` |
+| minute | match minute |
+| notes | anything odd (short-corner re-take, VAR, camera cut...) |
+
+Check it with `py -m setpiece.cli check-index data/meta/corners_index.csv`.
+
+The time only needs to be accurate to about ±2 s. The kick frame is found from the ball, and
+you can fix it in the labeller.
+
+## 3. Lineups (optional but saves time)
+
+`data/meta/lineups/{match_id}.json`, created from a template by the labeller's button:
+`{"ARS": [{"name": "Saka", "number": 7, "foot": "L", "pos": "RW"}, ...], "OPP": [...]}`.
+These names appear in the labeller's drop-downs.
+
+## 4. Process
+
+```bash
+py -m setpiece.batch            # clips -> tracks -> overlay stills -> draft records
+```
+
+Look at `outputs/overlays/*.jpg`. The magenta pitch lines should sit on the real markings
+and the dots should sit on players' feet. `outputs/batch_summary.csv` lists failures and warnings.
+
+## 5. Verify in the labeller
+
+```bash
+py -m streamlit run apps/labeler.py
+```
+
+Name the key players, merge split tracks, check the kick frame, confirm delivery, target zone
+and first contact, then save. Verified records go to `data/corners/`, and only those feed the
+playbook and prediction stages.
+
+## How many?
+
+- 20–30 corners: enough to check the pipeline and retune the reading rules.
+- About 150+ corners (roughly a season): a first meaningful playbook.
+- Several seasons: prediction worth trusting. Season and Jover era are stored on every corner.

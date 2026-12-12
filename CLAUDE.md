@@ -295,7 +295,8 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 | Tests | `py -m pytest -q` |
 | Check the corners index | `py -m setpiece.cli check-index data/meta/corners_index.csv` |
 | Cut a corner clip | `setpiece.ingest.clips.cut_corner_clip(video, t_seconds, out)` |
-| Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --side L --attacking-right --out data/tracks/X.parquet` |
+| Everything for new corners | `py -m setpiece.batch` (index → clips → tracks → overlay stills → drafts in `data/corners_auto/`). See `docs/DATA_COLLECTION.md` |
+| Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --out data/tracks/X.parquet` (side/direction inferred unless given) |
 | Calibration check | `py -m setpiece.viz.overlay data/clips/X.mp4 data/tracks/X.parquet --side L --attacking-right --out outputs/X_overlay.mp4 --frame 100 --still outputs/X.jpg` |
 | Label / verify | `py -m streamlit run apps/labeler.py` (demo mode works with no data) |
 | Draw a corner | `py -m setpiece.cli plot-corner data/corners/X.json out.png --true-side` |
