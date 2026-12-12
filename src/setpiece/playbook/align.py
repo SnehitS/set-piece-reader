@@ -108,6 +108,7 @@ class RoleAlignment:
     absent_cost: float = DEFAULT_ABSENT_COST
     n_iter: int = 0
     role_labels: list[str] = field(default_factory=list)
+    functional_names: list[str] = field(default_factory=list)  # role_names(); set by fit
 
     @property
     def k(self) -> int:
@@ -133,8 +134,10 @@ class RoleAlignment:
 
     def transform(self, records: list[CornerRecord]) -> "RoleAlignment":
         """Align new records to these (fixed) templates."""
-        return _align_to(records, self.templates, self.end_weight, self.absent_cost,
-                         self.role_labels, n_iter=0)
+        al = _align_to(records, self.templates, self.end_weight, self.absent_cost,
+                       self.role_labels, n_iter=0)
+        al.functional_names = list(role_names(self))  # names belong to the fit, not the data
+        return al
 
 
 def _align_to(records, templates, end_weight, absent_cost, labels, n_iter) -> RoleAlignment:
@@ -172,6 +175,58 @@ def _role_labels(al: RoleAlignment) -> list[str]:
         top = Counter(rt).most_common(1)[0][0] if rt else "?"
         labels.append(f"P{r + 1} {zone}/{top}")
     return labels
+
+
+# role run type -> functional label (schema docstring "Player roles")
+RUN_ROLE = {
+    "NEAR_POST_RUN": "NEAR_POST_FLICK",
+    "FAR_POST_RUN": "FAR_POST_TARGET",
+    "GK_SCREEN": "GK_SCREEN",
+    "BLOCKER": "BLOCKER",
+    "CENTRAL_ATTACK": "CENTRAL_TARGET",
+    "PEEL_OFF": "PEEL_OFF",
+    "EDGE_RECYCLE": "EDGE",
+    "SHORT_OPTION": "SHORT",
+    "DECOY": "DECOY",
+}
+ZONE_ROLE = {"SHORT": "SHORT", "NEAR_POST": "NEAR_POST", "GK_AREA": "GK_AREA",
+             "FAR_POST": "FAR_POST", "PEN_SPOT": "PEN_SPOT", "EDGE_BOX": "EDGE",
+             "BEYOND_FAR": "BEYOND_FAR", "OTHER": "OTHER"}
+TAKER_ROLE = "TAKER"
+EXTRA_ROLE = "EXTRA"
+
+
+def role_names(alignment: RoleAlignment) -> list[str]:
+    """Human-readable functional label per role template (index-aligned with templates).
+
+    Base label = the template's most common run type among the corners that fill it
+    (ties broken alphabetically), mapped by `RUN_ROLE`; a template with no known run is
+    named by the zone of its setup position (`ZONE_ROLE`). Labels shared by several
+    templates get a suffix _1, _2, ... ordered by setup y (near post first), then x (deepest
+    first). Deterministic for a given alignment. A fitted alignment stores the result in
+    `functional_names` (and `transform` copies it), so names never depend on new data.
+    """
+    if alignment.functional_names and len(alignment.functional_names) == alignment.k:
+        return list(alignment.functional_names)
+    base = []
+    for r in range(alignment.k):
+        t = alignment.templates[r]
+        rt = Counter(x for x in alignment.run_types[:, r] if x) if len(alignment.run_types)             else Counter()
+        if rt:
+            top = min(rt.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+            base.append(RUN_ROLE.get(top, str(top)))
+        else:
+            base.append(ZONE_ROLE.get(zone_of(float(t[0]), float(t[1])).value, "OTHER"))
+    names = list(base)
+    for lab, n in Counter(base).items():
+        if n < 2:
+            continue
+        idx = sorted((r for r in range(alignment.k) if base[r] == lab),
+                     key=lambda r: (round(float(alignment.templates[r, 1]), 6),
+                                    -round(float(alignment.templates[r, 0]), 6), r))
+        for j, r in enumerate(idx):
+            names[r] = f"{lab}_{j + 1}"
+    return names
 
 
 def _corner_init(p: np.ndarray, centres: np.ndarray, rng) -> np.ndarray:
@@ -226,6 +281,8 @@ def fit_roles(
        (one spare role so rare extra players are not forced into a wrong role).
     n_init: number of starts (k-means centres + random corners with exactly k players).
     Roles are ordered by fill rate (most used first), ties by depth (x, nearest goal first).
+    Players are sorted by setup position inside each corner before fitting, so the result
+    does not depend on the order attackers are listed in.
     """
     players = [corner_players(r) for r in records]
     counts = np.array([len(p.xy) for p in players])
@@ -233,7 +290,9 @@ def fit_roles(
         raise ValueError("no attackers in any record")
     if k is None:
         k = max(1, int(np.ceil(np.percentile(counts, 95))) + 1)
-    pts = [_cost_space(p.xy, end_weight) for p in players]
+    # canonical player order inside each corner (by setup x, then y), so the fit does not
+    # depend on the order attackers are listed in (k-means pooling, multi-start inits)
+    pts = [_cost_space(p.xy[np.lexsort((p.xy[:, 1], p.xy[:, 0]))], end_weight) for p in players]
     pooled = np.vstack([p for p in pts if len(p)])
     k = min(k, len(pooled))
 
@@ -259,6 +318,7 @@ def fit_roles(
     order = sorted(range(k), key=lambda r: (-al.fill_rate[r], -templates[r, 0]))
     al = _align_to(records, templates[order], end_weight, absent_cost, [], it)
     al.role_labels = _role_labels(al)
+    al.functional_names = role_names(al)
     return al
 
 
@@ -326,5 +386,6 @@ def pairwise_setup_distances(records: list[CornerRecord], **kwargs) -> np.ndarra
     return d
 
 
-__all__ = ["CornerPlayers", "RoleAlignment", "assign_roles", "corner_players", "fit_roles",
-           "pairwise_setup_distances", "setup_distance"]
+__all__ = ["EXTRA_ROLE", "TAKER_ROLE", "CornerPlayers", "RoleAlignment", "assign_roles",
+           "corner_players", "fit_roles", "pairwise_setup_distances", "role_names",
+           "setup_distance"]

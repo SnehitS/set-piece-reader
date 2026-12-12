@@ -8,6 +8,11 @@ zone, first contact, ball path, outcome, routine label, quality) cannot leak int
 field forces a decision here.
 
 Coordinates are canonical (every corner from the (105, 0) flag): the near post is low y.
+
+Role features (`near_{landmark}_role`, `n_att_extra`) read `PlayerPos.role` on the setup
+attackers. Those roles are assigned from setup positions only (`playbook.roles`), so they
+are pre-kick; the templates behind them must be fitted on training corners only
+(`CornerPredictor.fit` and `predict.folds` do that). Records without roles give '?' / 0.
 """
 
 from __future__ import annotations
@@ -92,6 +97,7 @@ CATEGORICAL = [
     "expected_swing",
     "defence_label",
     *[f"near_{k}_name" for k in LANDMARKS],
+    *[f"near_{k}_role" for k in LANDMARKS],
 ]
 NUMERIC = [
     *COUNT_KEYS,
@@ -108,6 +114,7 @@ NUMERIC = [
     *[f"box_y_sorted_{i}" for i in range(N_SORTED)],
     *[f"near_{k}_dist" for k in LANDMARKS],
     *[f"n_att_near_{k}" for k in LANDMARKS],
+    "n_att_extra",
     "minute",
     "score_state",
     "season_idx",
@@ -193,6 +200,8 @@ def build_features(record: CornerRecord | dict) -> dict[str, Any]:
         f[f"box_y_sorted_{i}"] = float(ys[i]) if i < len(ys) else float("nan")
 
     names = [a.get("name") or "" for a in att]
+    roles = [a.get("role") or "" for a in att]
+    f["n_att_extra"] = float(sum(r == "EXTRA" for r in roles))
     for key, point in LANDMARKS.items():
         p = gk_xy if point is None else point
         if len(xy):
@@ -200,10 +209,12 @@ def build_features(record: CornerRecord | dict) -> dict[str, Any]:
             i = int(np.argmin(d))
             f[f"near_{key}_dist"] = float(d[i])
             f[f"near_{key}_name"] = _cat(names[i])
+            f[f"near_{key}_role"] = _cat(roles[i])
             f[f"n_att_near_{key}"] = float((d <= NEAR_RADIUS).sum())
         else:
             f[f"near_{key}_dist"] = float("nan")
             f[f"near_{key}_name"] = UNKNOWN
+            f[f"near_{key}_role"] = UNKNOWN
             f[f"n_att_near_{key}"] = 0.0
 
     f["minute"] = _num(v.get("minute"))

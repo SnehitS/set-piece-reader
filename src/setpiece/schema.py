@@ -20,6 +20,36 @@ Two formats:
    Use `TRACK_COLUMNS` and `validate_tracks()`.
 
 2. **CornerRecord** (stage 5 output, `data/corners/{corner_id}.json`).
+
+Player roles (CLAUDE.md, Known hard problem 6 "Squad changes")
+------------------------------------------------------------------
+`PlayerPos.role`, `Run.role` and `Contact.role` are optional (None = not assigned; JSON
+written before roles existed still loads). Names change between seasons, roles do not, so
+models can predict "the far-post target" instead of "Gabriel". Roles are DATA-DRIVEN: they
+come from the role templates learned by `playbook.align.fit_roles` and are written by
+`playbook.roles.assign_roles`. Vocabulary:
+
+  functional label   from the template's dominant run type (`features.runs`), or from the
+                     zone of its setup position when no run is known:
+                       NEAR_POST_FLICK  (NEAR_POST_RUN)    FAR_POST_TARGET (FAR_POST_RUN)
+                       GK_SCREEN        (GK_SCREEN)        BLOCKER         (BLOCKER)
+                       CENTRAL_TARGET   (CENTRAL_ATTACK)   PEEL_OFF        (PEEL_OFF)
+                       EDGE             (EDGE_RECYCLE)     SHORT           (SHORT_OPTION)
+                       DECOY            (DECOY)
+                     zone fallbacks: NEAR_POST, GK_AREA, FAR_POST, PEN_SPOT, EDGE, SHORT,
+                     BEYOND_FAR, OTHER.
+                     When several templates share a label they are numbered from the near
+                     post outwards: GK_SCREEN_1, GK_SCREEN_2, ...
+  TAKER              the corner taker (never part of the templates)
+  EXTRA              an attacker left unassigned (farther than `absent_cost` from every free
+                     template, or more attackers than templates)
+
+`playbook.align.role_names(alignment)` maps template index -> functional label (template
+ids P1..PK in `RoleAlignment.role_labels`). Defenders and the goalkeeper get no role.
+Role on a setup attacker is assigned from the SETUP position only (pre-kick); the role on
+a run or on the first contact is copied from the matching setup attacker (post-kick fields).
+Roles depend on the templates, so they are only comparable within one fitted alignment:
+prediction refits them on each training fold (`predict.folds`).
 """
 
 from __future__ import annotations
@@ -61,6 +91,7 @@ class PlayerPos(BaseModel):
     is_gk: bool = False
     x: float
     y: float
+    role: str | None = None  # see "Player roles" above
 
 
 class Run(BaseModel):
@@ -69,6 +100,7 @@ class Run(BaseModel):
     type: str
     start: tuple[float, float]
     end: tuple[float, float]
+    role: str | None = None
 
 
 class Contact(BaseModel):
@@ -79,6 +111,7 @@ class Contact(BaseModel):
     x: float | None = None
     y: float | None = None
     t: float | None = None
+    role: str | None = None  # attacker role, 'TAKER', or None (defensive / unknown)
 
 
 class DefenceScheme(BaseModel):

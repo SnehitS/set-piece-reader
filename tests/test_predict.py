@@ -226,7 +226,8 @@ def test_logreg_and_recency_run(season):
 # --- predictor API -------------------------------------------------------------------------
 def test_predict_sorted_and_normalised(fitted, season):
     out = fitted.predict_proba(season[3])
-    assert set(out) == {"short", "delivery", "target_zone", "first_contact", "routine", "shot"}
+    assert set(out) == {"short", "delivery", "target_zone", "first_contact", "first_contact_role",
+                        "routine", "shot"}  # first_contact_role: role target (squad changes)
     for dist in out.values():
         probs = list(dist.values())
         assert sum(probs) == pytest.approx(1.0)

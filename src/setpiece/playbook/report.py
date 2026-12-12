@@ -7,7 +7,8 @@
     out_dir/img/R01.png ...   average setup diagram per routine
     out_dir/routines.json     describe_routine() output per routine
     out_dir/assignments.csv   per-corner features + routine_id
-    out_dir/records/*.json    copies of the input records with routine_id filled in
+    out_dir/records/*.json    copies of the input records with routine_id and player roles
+                              (`playbook.roles.assign_roles`, setup-position roles) filled in
 
 The input directory is never modified.
 
@@ -36,6 +37,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from setpiece.pitch import CANONICAL_FLAG  # noqa: E402
+from setpiece.playbook.align import role_names  # noqa: E402
 from setpiece.playbook.cluster import (  # noqa: E402
     ClusterWeights,
     PlaybookClusters,
@@ -43,6 +45,7 @@ from setpiece.playbook.cluster import (  # noqa: E402
     describe_all,
 )
 from setpiece.playbook.dataset import load_records, records_frame  # noqa: E402
+from setpiece.playbook.roles import assign_roles  # noqa: E402
 from setpiece.schema import (  # noqa: E402
     Contact,
     CornerRecord,
@@ -313,7 +316,8 @@ def build_playbook(
         raise ValueError(f"need at least 2 corners in {corners_dir}, found {len(records)}")
     clusters = cluster_corners(records, k=k, method=method, weights=weights,
                                min_cluster_size=min_cluster_size, k_range=k_range, seed=seed)
-    routines = describe_all(records, clusters)
+    roled = assign_roles(records, clusters.alignment)
+    routines = describe_all(roled, clusters)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     images = {d["routine_id"]: plot_routine(records, clusters, d,
@@ -323,7 +327,7 @@ def build_playbook(
     rid = dict(zip(clusters.corner_ids, clusters.routine_ids))
     rec_dir.mkdir(parents=True, exist_ok=True)
     tagged = []
-    for r in records:
+    for r in roled:
         t = r.model_copy(update={"routine_id": rid[r.corner_id]})
         t.save(rec_dir / f"{r.corner_id}.json")
         tagged.append(t)
@@ -331,6 +335,7 @@ def build_playbook(
     meta = {"n_corners": len(records), "k": clusters.k, "method": clusters.method,
             "silhouette": clusters.silhouette, "silhouette_by_k": clusters.silhouette_by_k,
             "weights": clusters.weights, "role_labels": clusters.alignment.role_labels,
+            "role_names": role_names(clusters.alignment),
             "role_fill_rate": [round(float(x), 3) for x in clusters.alignment.fill_rate],
             "routines": routines}
     (out_dir / "routines.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")

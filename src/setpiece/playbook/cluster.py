@@ -49,13 +49,26 @@ class ClusterWeights:
     target_run: float = 0.7
 
 
-def _block(m: np.ndarray, w: float) -> np.ndarray:
+def _block_stats(m: np.ndarray, w: float) -> tuple[np.ndarray, float] | None:
+    """(column means, multiplier) that put the block at total variance w^2; None = drop."""
     m = np.asarray(m, dtype=float)
     if m.size == 0 or w == 0:
+        return None
+    mean = m.mean(axis=0)
+    tot = float(np.sqrt(((m - mean) ** 2).sum(axis=1).mean()))
+    return mean, (w / tot if tot > 1e-12 else 0.0)
+
+
+def _apply_block(m: np.ndarray, stats) -> np.ndarray:
+    m = np.asarray(m, dtype=float)
+    if stats is None:
         return np.zeros((len(m), 0))
-    m = m - m.mean(axis=0)
-    tot = float(np.sqrt((m**2).sum(axis=1).mean()))
-    return m * (w / tot) if tot > 1e-12 else m * 0.0
+    mean, mult = stats
+    return (m - mean) * mult
+
+
+def _block(m: np.ndarray, w: float) -> np.ndarray:
+    return _apply_block(m, _block_stats(m, w))
 
 
 def _onehot(values: list, cats: list) -> np.ndarray:
@@ -67,32 +80,53 @@ def _onehot(values: list, cats: list) -> np.ndarray:
     return out
 
 
+def _raw_blocks(records: list[CornerRecord], al: RoleAlignment, w: ClusterWeights):
+    """[(raw matrix, weight, column names)] per block, before centring / scaling."""
+    runs = np.array([[sum(r.type == t for r in rec.runs) for t in RUN_TYPES] for rec in records],
+                    dtype=float).reshape(len(records), -1)
+    dlv = _onehot([r.delivery for r in records], DELIVERIES)
+    zone = _onehot([r.target_zone.value if r.target_zone else None for r in records], ZONES)
+    trun = _onehot([first_contact_run(r) for r in records], list(RUN_TYPES))
+    return [
+        (al.flat(), w.positions,
+         [f"pos_{lab}_{c}" for lab in al.role_labels for c in ("sx", "sy", "ex", "ey")]),
+        (al.mask.astype(float), w.presence, [f"has_{lab}" for lab in al.role_labels]),
+        (runs, w.runs, [f"run_{t}" for t in RUN_TYPES]),
+        (dlv, w.delivery, [f"dlv_{d}" for d in DELIVERIES]),
+        (zone, w.zone, [f"zone_{z}" for z in ZONES]),
+        (trun, w.target_run, [f"trun_{t}" for t in RUN_TYPES]),
+    ]
+
+
+def _stack(raw, stats) -> tuple[np.ndarray, list[str]]:
+    mats = [_apply_block(m, st) for (m, _, _), st in zip(raw, stats)]
+    names = [n for (m, _, ns), b in zip(raw, mats) if b.shape[1] for n in ns]
+    return np.hstack([b for b in mats if b.shape[1]]), names
+
+
+def feature_matrix_stats(
+    records: list[CornerRecord],
+    alignment: RoleAlignment | None = None,
+    weights: ClusterWeights | None = None,
+) -> tuple[np.ndarray, list[str], RoleAlignment, list]:
+    """feature_matrix() plus the per-block (mean, multiplier) used, so new corners can be
+    put in the same space (`PlaybookClusters.assign`)."""
+    w = weights or ClusterWeights()
+    al = alignment or fit_roles(records)
+    raw = _raw_blocks(records, al, w)
+    stats = [_block_stats(m, wt) for m, wt, _ in raw]
+    X, names = _stack(raw, stats)
+    return X, names, al, stats
+
+
 def feature_matrix(
     records: list[CornerRecord],
     alignment: RoleAlignment | None = None,
     weights: ClusterWeights | None = None,
 ) -> tuple[np.ndarray, list[str], RoleAlignment]:
     """(X, column names, alignment). Fits the role alignment if not given."""
-    w = weights or ClusterWeights()
-    al = alignment or fit_roles(records)
-    runs = np.array([[sum(r.type == t for r in rec.runs) for t in RUN_TYPES] for rec in records],
-                    dtype=float).reshape(len(records), -1)
-    dlv = _onehot([r.delivery for r in records], DELIVERIES)
-    zone = _onehot([r.target_zone.value if r.target_zone else None for r in records], ZONES)
-    trun = _onehot([first_contact_run(r) for r in records], list(RUN_TYPES))
-    blocks = [
-        ("pos", _block(al.flat(), w.positions),
-         [f"pos_{lab}_{c}" for lab in al.role_labels for c in ("sx", "sy", "ex", "ey")]),
-        ("presence", _block(al.mask.astype(float), w.presence),
-         [f"has_{lab}" for lab in al.role_labels]),
-        ("runs", _block(runs, w.runs), [f"run_{t}" for t in RUN_TYPES]),
-        ("delivery", _block(dlv, w.delivery), [f"dlv_{d}" for d in DELIVERIES]),
-        ("zone", _block(zone, w.zone), [f"zone_{z}" for z in ZONES]),
-        ("target_run", _block(trun, w.target_run), [f"trun_{t}" for t in RUN_TYPES]),
-    ]
-    mats = [b for _, b, _ in blocks if b.shape[1]]
-    names = [n for _, b, ns in blocks if b.shape[1] for n in ns]
-    return np.hstack(mats), names, al
+    X, names, al, _ = feature_matrix_stats(records, alignment, weights)
+    return X, names, al
 
 
 @dataclass
@@ -108,6 +142,7 @@ class PlaybookClusters:
     min_size_by_k: dict[int, int] = field(default_factory=dict)
     silhouette: float | None = None
     weights: dict = field(default_factory=dict)
+    block_stats: list = field(default_factory=list)  # per-block (mean, multiplier)
 
     @property
     def assignments(self) -> pd.DataFrame:
@@ -122,6 +157,39 @@ class PlaybookClusters:
         idx = np.flatnonzero(np.array(self.routine_ids) == routine_id)
         c = self.X[idx].mean(axis=0)
         return int(idx[np.argmin(((self.X[idx] - c) ** 2).sum(axis=1))])
+
+    def centroids(self) -> tuple[list[str], np.ndarray]:
+        rids = self.routines
+        lab = np.array(self.routine_ids)
+        return rids, np.array([self.X[lab == r].mean(axis=0) for r in rids])
+
+    def features_for(self, records: list[CornerRecord]) -> np.ndarray:
+        """Rows of X for NEW corners: role-aligned with the fixed templates
+        (`RoleAlignment.transform`) and scaled with the stored block statistics."""
+        if not self.block_stats:
+            raise ValueError("clusters have no block statistics (built by cluster_corners)")
+        al = self.alignment.transform(records)
+        raw = _raw_blocks(records, al, ClusterWeights(**self.weights))
+        X, _ = _stack(raw, self.block_stats)
+        return X
+
+    def assign(self, records: list[CornerRecord], method: str = "centroid") -> list[str]:
+        """Routine id per new corner, without refitting anything.
+
+        method 'centroid': nearest routine centroid in the cluster feature space (Ward
+        clusters are compact around their centroid); 'nn': routine of the nearest
+        clustered corner (maps every clustered corner exactly to its own routine)."""
+        if not records:
+            return []
+        Xn = self.features_for(records)
+        if method == "centroid":
+            rids, C = self.centroids()
+            d = ((Xn[:, None, :] - C[None, :, :]) ** 2).sum(-1)
+            return [rids[i] for i in d.argmin(axis=1)]
+        if method == "nn":
+            d = ((Xn[:, None, :] - self.X[None, :, :]) ** 2).sum(-1)
+            return [self.routine_ids[i] for i in d.argmin(axis=1)]
+        raise ValueError(f"unknown assign method {method!r} (centroid | nn)")
 
 
 def _fit_labels(X: np.ndarray, k: int, method: str, seed: int) -> np.ndarray:
@@ -152,15 +220,19 @@ def cluster_corners(
     min_cluster_size: int = 5,
     n_roles: int | None = None,
     seed: int = 0,
+    alignment: RoleAlignment | None = None,
 ) -> PlaybookClusters:
     """Cluster corners into routines. k=None picks k by silhouette within `k_range`
     (inclusive), keeping only k whose smallest cluster has >= min_cluster_size corners
-    (falls back to the best silhouette overall if no k qualifies)."""
+    (falls back to the best silhouette overall if no k qualifies). `alignment`: reuse an
+    already fitted role alignment of exactly these records (else one is fitted)."""
     if len(records) < 2:
         raise ValueError("need at least 2 corners to cluster")
     w = weights or ClusterWeights()
-    al = fit_roles(records, k=n_roles, seed=seed)
-    X, names, al = feature_matrix(records, al, w)
+    if alignment is not None and alignment.corner_ids != [r.corner_id for r in records]:
+        raise ValueError("alignment does not belong to these records")
+    al = alignment if alignment is not None else fit_roles(records, k=n_roles, seed=seed)
+    X, names, al, stats = feature_matrix_stats(records, al, w)
     n = len(records)
 
     sil: dict[int, float] = {}
@@ -191,6 +263,7 @@ def cluster_corners(
         corner_ids=[r.corner_id for r in records], routine_ids=_routine_ids(np.asarray(labels)),
         k=int(len(set(labels))), method=method, X=X, feature_names=names, alignment=al,
         silhouette_by_k=sil, min_size_by_k=min_size, silhouette=score, weights=asdict(w),
+        block_stats=stats,
     )
 
 
@@ -282,6 +355,8 @@ def describe_routine(
         "target_zone": _shares([r.target_zone.value if r.target_zone else None for r in recs]),
         "first_contact_team": _shares([c.team if c else None for c in fc]),
         "first_contact": _shares([c.name if c and c.team == "att" else None for c in fc], 5),
+        "first_contact_role": _shares([c.role if c and c.team == "att" else None for c in fc],
+                                      5),
         "target_run": _shares([first_contact_run(r) for r in recs]),
         "run_presence": {t: round(p, 3) for t, p in presence.items()},
         "run_signature": sig,
@@ -310,4 +385,4 @@ def describe_all(records: list[CornerRecord], clusters: PlaybookClusters) -> lis
 
 
 __all__ = ["ClusterWeights", "PlaybookClusters", "cluster_corners", "describe_all",
-           "describe_routine", "feature_matrix", "routine_name"]
+           "describe_routine", "feature_matrix", "feature_matrix_stats", "routine_name"]

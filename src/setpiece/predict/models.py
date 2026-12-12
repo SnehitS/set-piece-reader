@@ -13,6 +13,12 @@ Targets (labels are read from POST-kick fields, but only ever as y, never as X):
   delivery       SHORT | INSWING | OUTSWING | DRIVEN       (UNKNOWN -> missing)
   target_zone    a `features.zones.Zone`
   first_contact  attacker name, or 'DEF' / 'GK' for a defensive first contact
+  first_contact_role
+                 the contact attacker's ROLE (e.g. FAR_POST_TARGET, GK_SCREEN_2, TAKER),
+                 or 'DEF' / 'GK'. Survives squad changes (CLAUDE.md hard problem 6). Roles
+                 come from role templates fitted on the TRAINING corners only: `fit`
+                 fits them (`roles_`) and re-assigns roles on every record it sees, so
+                 roles stored in the input JSON are ignored.
   routine        routine_id (only when the playbook has labelled records)
   shot           SHOT | NO_SHOT
 
@@ -33,15 +39,19 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from setpiece.playbook.align import RoleAlignment, fit_roles
+from setpiece.playbook.roles import assign_roles, first_contact_role
 from setpiece.predict.features import CATEGORICAL, NUMERIC, build_features, feature_frame
 from setpiece.schema import CornerRecord
 
-TARGETS = ("short", "delivery", "target_zone", "first_contact", "routine", "shot")
+TARGETS = ("short", "delivery", "target_zone", "first_contact", "first_contact_role", "routine",
+           "shot")
 TARGET_TITLES = {
     "short": "Short or delivered",
     "delivery": "Delivery",
     "target_zone": "Target zone",
     "first_contact": "First contact",
+    "first_contact_role": "First-contact role",
     "routine": "Routine",
     "shot": "Shot",
 }
@@ -97,6 +107,8 @@ def target_label(record: CornerRecord, target: str) -> str | None:
         if c.team == "def":
             return "GK" if c.is_gk else "DEF"
         return c.name or None
+    if target == "first_contact_role":
+        return first_contact_role(record)
     if target == "routine":
         return record.routine_id or None
     if target == "shot":
@@ -145,6 +157,8 @@ class CornerPredictor:
     """One classifier per target on pre-kick features.
 
     model: 'lgbm' | 'logreg'. class_weight: None | 'balanced'.
+    roles: fit role templates on the training records in `fit` (`roles_`) and assign roles
+    (setup positions only) to every record before featurising / labelling.
     """
 
     def __init__(
@@ -153,16 +167,34 @@ class CornerPredictor:
         targets=TARGETS,
         class_weight: str | None = None,
         params: dict | None = None,
+        roles: bool = True,
     ):
         self.model = model
         self.targets = tuple(targets)
         self.class_weight = class_weight
         self.params = params
+        self.roles = roles
+
+    def fit_roles(self, records: list[CornerRecord]) -> RoleAlignment | None:
+        """Fit role templates on these (training) records; None if roles are off or there
+        are no attackers."""
+        self.roles_ = None
+        if getattr(self, "roles", True):
+            try:
+                self.roles_ = fit_roles(records)
+            except ValueError:  # no attackers anywhere
+                self.roles_ = None
+        return self.roles_
+
+    def with_roles(self, records: list[CornerRecord]) -> list[CornerRecord]:
+        """Records with roles from the fitted templates (unchanged if there are none)."""
+        al = getattr(self, "roles_", None)
+        return assign_roles(records, al) if al is not None else records
 
     def fit(self, records: list[CornerRecord], sample_weight=None) -> CornerPredictor:
-        return self.fit_frame(
-            feature_frame(records), label_frame(records, self.targets), sample_weight
-        )
+        self.fit_roles(records)
+        recs = self.with_roles(records)
+        return self.fit_frame(feature_frame(recs), label_frame(recs, self.targets), sample_weight)
 
     def fit_frame(self, X: pd.DataFrame, Y: pd.DataFrame, sample_weight=None) -> CornerPredictor:
         w = np.ones(len(X)) if sample_weight is None else np.asarray(sample_weight, dtype=float)
@@ -204,6 +236,8 @@ class CornerPredictor:
 
     def predict_proba(self, record: CornerRecord | dict) -> dict[str, dict[str, float]]:
         """target -> {class: prob}, sorted by descending probability."""
+        if isinstance(record, CornerRecord):
+            record = self.with_roles([record])[0]
         X = pd.DataFrame([build_features(record)])
         X[CATEGORICAL] = X[CATEGORICAL].astype(str)
         X[NUMERIC] = X[NUMERIC].astype(float)
