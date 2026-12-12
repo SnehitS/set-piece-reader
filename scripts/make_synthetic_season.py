@@ -6,10 +6,17 @@ SYNTHETIC DATA. Not real corners. Each corner comes from `setpiece.synthetic.mak
 `data/synthetic/corners/` by default (gitignored via `data/*`), never to `data/corners/`,
 together with `manifest.csv` holding the ground-truth flavour per corner.
 
+`--variation` (default 1.0) is passed to `make_corner`: at 0 every routine uses its fixed
+template (setups give the routine away); at 1 setups are jittered, sometimes disguised as
+another routine, deliveries miss, defenders win the ball, players are off screen. The
+manifest's `intended_flavour` is the routine that was run, `setup_flavour` the routine the
+setup looked like, and `first_contact` / `target_zone` what actually happened.
+
 Match ids follow Arsenal's 2023/24 Premier League fixture list (dates approximate). The
 scope guard still applies: every id is an Arteta-era Arsenal match.
 
     python scripts/make_synthetic_season.py [--n 200] [--out data/synthetic/corners] [--seed 0]
+                                             [--variation 1.0]
 """
 
 from __future__ import annotations
@@ -71,23 +78,28 @@ def _pick(rng: np.random.Generator, items, weights):
 
 
 def _rename(tracks: pd.DataFrame, truth: dict, taker: str, target: str) -> None:
-    """Recast the attackers so the routine's usual target is the first-contact player."""
+    """Recast the attackers so the routine's usual target is the intended target (the
+    first-contact player unless the delivery went elsewhere)."""
     att = tracks[(tracks["team"] == "att") & (tracks["name"] != taker)]
     old_names = list(dict.fromkeys(att.sort_values("track_id")["name"]))
-    old_target = truth["first_contact"]
+    old_target = truth["intended_target"]
     rest = [n for n in NAMES if n not in (taker, target)]
     mapping = {old_target: target}
     others = [n for n in old_names if n != old_target]
     mapping.update({o: rest[i % len(rest)] for i, o in enumerate(others)})
     tracks["name"] = tracks["name"].map(lambda n: mapping.get(n, n))
-    truth["first_contact"] = target
+    truth["intended_target"] = target
+    if truth["first_contact_team"] == "att":
+        truth["first_contact"] = mapping.get(truth["first_contact"], truth["first_contact"])
 
 
-def _jitter_players(tracks: pd.DataFrame, rng, sigma: float, keep: set[str]) -> None:
+def _jitter_players(
+    tracks: pd.DataFrame, rng, sigma: float, keep: set[str], keep_ids: frozenset = frozenset()
+) -> None:
     """Constant per-player offset (setup variation between corners of the same routine)."""
     for tid, idx in tracks.groupby("track_id").groups.items():
         row = tracks.loc[idx[0]]
-        if row["kind"] not in ("player",) or row["name"] in keep:
+        if row["kind"] not in ("player",) or row["name"] in keep or tid in keep_ids:
             continue
         off = rng.normal(0, sigma, 2)
         tracks.loc[idx, "x"] += off[0]
@@ -96,10 +108,13 @@ def _jitter_players(tracks: pd.DataFrame, rng, sigma: float, keep: set[str]) -> 
 
 def generate_season(
     n: int = 200, out_dir: str | Path | None = None, seed: int = 0, noise: float = 0.15,
-    jitter: float = 0.7, p_vary_box: float = 0.25,
+    jitter: float = 0.7, p_vary_box: float = 0.25, variation: float = 0.0,
 ) -> tuple[list[CornerRecord], pd.DataFrame]:
     """n synthetic corners spread over the fixture list. Writes JSON + manifest.csv if
-    `out_dir` is given. Returns (records, manifest with ground-truth flavour)."""
+    `out_dir` is given. Returns (records, manifest with ground-truth flavour).
+
+    variation: passed to `make_corner` (0 = fixed templates, the old behaviour; the CLI
+    defaults to 1.0)."""
     rng = np.random.default_rng(seed)
     flavours = list(FLAVOUR_WEIGHTS)
     per_match = np.bincount(rng.integers(0, len(FIXTURES), n), minlength=len(FIXTURES))
@@ -117,11 +132,15 @@ def generate_season(
                 n_box = int(base + rng.choice([-1, 1]))
             tracks, truth = make_corner(flavour, side=side, taker_name=taker, taker_foot=foot,
                                         n_box=n_box, scheme=scheme, noise=noise,
-                                        seed=int(rng.integers(1 << 31)))
+                                        seed=int(rng.integers(1 << 31)), variation=variation)
             pool = [t for t in TARGETS[flavour] if t[0] != taker]
             target = _pick(rng, [t[0] for t in pool], [t[1] for t in pool])
             _rename(tracks, truth, taker, target)
-            _jitter_players(tracks, rng, jitter, keep={taker, target})
+            keep = {taker, target}
+            if truth["first_contact_team"] == "att":
+                keep.add(truth["first_contact"])
+            keep_ids = frozenset({truth.get("first_contact_track_id")} - {None})
+            _jitter_players(tracks, rng, jitter, keep=keep, keep_ids=keep_ids)
             shot = bool(rng.random() < P_SHOT[flavour])
             goal = bool(shot and rng.random() < P_GOAL_GIVEN_SHOT)
             xg = round(float(rng.uniform(0.03, 0.35)), 3) if shot else 0.0
@@ -135,7 +154,13 @@ def generate_season(
             records.append(rec)
             rows.append({"corner_id": corner_id, "flavour": flavour, "side": side,
                          "taker": taker, "scheme": scheme, "n_box": n_box,
-                         "target": target, "synthetic": True})
+                         "target": target, "intended_flavour": truth["intended_flavour"],
+                         "setup_flavour": truth.get("setup_flavour", flavour),
+                         "delivery_outcome": truth.get("delivery_outcome", "intended"),
+                         "first_contact": truth["first_contact"],
+                         "first_contact_team": truth["first_contact_team"],
+                         "target_zone": str(truth["target_zone"]),
+                         "variation": variation, "synthetic": True})
             if out_dir is not None:
                 rec.save(Path(out_dir) / f"{corner_id}.json")
     manifest = pd.DataFrame(rows)
@@ -149,14 +174,16 @@ def main(argv=None) -> None:
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--out", default="data/synthetic/corners")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--variation", type=float, default=1.0,
+                    help="per-corner realism, 0 = fixed routine templates (default 1.0)")
     args = ap.parse_args(argv)
     out = Path(args.out)
     if out.resolve() == Path("data/corners").resolve():
         raise SystemExit("refusing to write synthetic corners into data/corners")
     out.mkdir(parents=True, exist_ok=True)
-    recs, man = generate_season(args.n, out, seed=args.seed)
+    recs, man = generate_season(args.n, out, seed=args.seed, variation=args.variation)
     print(f"wrote {len(recs)} synthetic corners to {out}")
-    print(man["flavour"].value_counts().to_string())
+    print(man["intended_flavour"].value_counts().to_string())
 
 
 if __name__ == "__main__":
