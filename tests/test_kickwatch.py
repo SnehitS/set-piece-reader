@@ -16,7 +16,7 @@ def _patch(ball: bool, taker: bool = False, rng=None) -> tuple[np.ndarray, np.nd
     c = N // 2
     p[c - 1 : c + 1, :] = (230, 230, 230)  # a painted line through the flag: static, never changes
     if ball:
-        p[c - 4 : c + 2, c + 1 : c + 7] = (40, 220, 230)  # yellow ball beside the flag
+        p[c - 12 : c + 2, c + 1 : c + 7] = (40, 220, 230)  # yellow ball (streak: it has height)
     if taker:
         p[c - 12 : c + 6, c - 2 : c + 10] = (40, 40, 200)  # red shirt covering the ball
     return p, np.ones((N, N), bool)
@@ -79,3 +79,17 @@ def test_flag_patch_warps_the_pitch_around_the_flag():
     # the image ends at x = 106 (patch column 60) and y = 69 (patch row 20)
     assert valid[25:, :59].all() and not valid[:, 61:].any() and not valid[:18].any()
     assert flag_patch(img, H, (0.0, -30.0)) is None  # flag outside the image
+
+
+
+def test_kick_by_shot_ignores_an_unrelated_earlier_shot():
+    from setpiece.vision.kickwatch import kick_by_shot
+
+    rng = np.random.default_rng(1)
+    pts = {}
+    for f in range(40):  # another moment of the match: a player crosses the flag area
+        pts[f] = _patch(False, taker=20 <= f < 40, rng=rng)
+    for f in range(40, 120):  # the corner shot: ball at the flag until frame 85
+        pts[f] = _patch(f < 85, rng=rng)
+    shots = np.array([0] * 40 + [1] * 80)
+    assert kick_by_shot(pts, shots).frame == 85

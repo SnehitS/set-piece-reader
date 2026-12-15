@@ -15,7 +15,10 @@ image -> pitch homography makes the patch independent of camera pans and zooms).
    about 0 after, with dips where the taker's run-up covers the ball,
 5. kick = the frame where a single step from "present" to "gone" fits presence(t) best,
 6. if the ball is seen again at its pre-kick level within `reseen_frames` of that step, the
-   step was the taker standing over it: the kick moves to just after the last such frame.
+   step was the taker standing over it: the kick moves to just after the last such frame,
+7. after a kick the spot shows the pitch again: at least `min_back` of the ball pixels must
+   look like the patch's typical (grass) colour late in the window. A player who walks into
+   the flag area and stays also "changes for good", but leaves no grass behind.
 
 Brief occlusions barely move the step fit, which is what makes this robust to the run-up.
 If the window has no clear step (the shot starts after the kick, the flag is off screen, ...)
@@ -37,12 +40,14 @@ KICKWATCH_DEFAULTS = {
     "template_frames": 12,  # first frames of the window used as the template
     "late_frames": 12,  # last frames of the window used to find changed pixels
     "late_match_max": 0.25,  # ball pixel: matches in at most this share of the late frames
-    "min_ball_px": 6,
+    "min_ball_px": 60,  # the ball streak covers 120-330 px on real corners; flicker covers ~25
     "min_valid": 0.8,  # share of the spot that must be inside the image
     "min_step": 0.4,  # presence must drop by at least this much at the kick
     "min_side": 5,  # frames needed on each side of the kick
     "reseen_frames": 12,  # ball seen again at full presence this soon after the step: it was hidden
     "reseen_drop": 0.15,  # "full presence" = within this of the pre-kick level
+    "bg_tol": 80.0,  # RGB distance to the patch's typical colour that counts as background
+    "min_back": 0.3,  # share of ball pixels that must look like background after the kick
 }
 
 
@@ -88,6 +93,7 @@ class KickWatch:
     frame: int | None
     step: float = 0.0  # drop in presence at the kick
     n_ball_px: int = 0
+    back: float = 0.0  # share of ball pixels that look like background after the kick
     presence: dict[int, float] | None = None
 
 
@@ -122,6 +128,13 @@ def kick_from_patches(
     if n_ball < th["min_ball_px"]:
         return KickWatch(None, n_ball_px=n_ball)
 
+    late_ok = V[-nl:]
+    bg = np.median(P[-nl:][late_ok], axis=0)  # typical late colour of the patch (grass)
+    late_col = np.median(P[-nl:][:, ball], axis=0)  # (n_ball, 3)
+    back = float((np.linalg.norm(late_col - bg, axis=1) <= th["bg_tol"]).mean())
+    if back < th["min_back"]:
+        return KickWatch(None, n_ball_px=n_ball, back=back)
+
     vis = V[:, ball]
     pres = np.where(
         vis.sum(1) > 0, (match[:, ball] & vis).sum(1) / np.maximum(vis.sum(1), 1), np.nan
@@ -145,7 +158,7 @@ def kick_from_patches(
             best, best_k, best_step = sse, k, step
     presence = {int(f): float(p) for f, p in zip(fr, pr)}
     if best_k is None or best_step < th["min_step"]:
-        return KickWatch(None, best_step, n_ball, presence)
+        return KickWatch(None, best_step, n_ball, back, presence)
     high = pr[:best_k].mean() - th["reseen_drop"]
     k = best_k
     for j in range(best_k, len(pr)):
@@ -154,5 +167,24 @@ def kick_from_patches(
         if pr[j] >= high:
             k = j + 1
     if k >= len(pr):
-        return KickWatch(None, best_step, n_ball, presence)
-    return KickWatch(int(fr[k]), float(best_step), n_ball, presence)
+        return KickWatch(None, best_step, n_ball, back, presence)
+    return KickWatch(int(fr[k]), float(best_step), n_ball, back, presence)
+
+
+def kick_by_shot(
+    patches: dict[int, tuple[np.ndarray, np.ndarray]],
+    shots,
+    window: tuple[int, int] | None = None,
+    params: dict | None = None,
+) -> KickWatch:
+    """`kick_from_patches` on each camera shot separately (`shots[frame]` = shot id); the
+    shot with the clearest step wins. Highlights cut between moments of the match, so a
+    template taken from another shot would mean nothing."""
+    best = KickWatch(None)
+    for sh in sorted({int(shots[f]) for f in patches}):
+        kw = kick_from_patches(
+            {f: p for f, p in patches.items() if int(shots[f]) == sh}, window, params
+        )
+        if kw.frame is not None and (best.frame is None or kw.step > best.step):
+            best = kw
+    return best

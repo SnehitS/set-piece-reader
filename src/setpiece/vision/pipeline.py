@@ -47,7 +47,7 @@ from setpiece.vision.detect import (
     YoloDetector,
     best_ball,
 )
-from setpiece.vision.kickwatch import flag_patch, kick_from_patches
+from setpiece.vision.kickwatch import flag_patch, kick_by_shot
 from setpiece.vision.team import (
     attacking_cluster,
     classify_crops,
@@ -451,9 +451,9 @@ def frames_to_tracks(
         # the ball standing still at the flag, then gone (vision.kickwatch)
         fb = flag if attacking_right else (PITCH_LENGTH - flag[0], PITCH_WIDTH - flag[1])
         pts = {f: p for f, p in flag_patches[fb].items() if mask[f]}
-        kw = kick_from_patches(pts, (expect - win, expect + win) if expect < n else None)
-        if kw.frame is not None:
-            kick_frame, kick_source = kw.frame, "flag"
+        best = kick_by_shot(pts, shots, (expect - win, expect + win) if expect < n else None)
+        if best.frame is not None:
+            kick_frame, kick_source = best.frame, "flag"
     if kick_frame is None:
         ball_xy = np.full((n, 2), np.nan)
         b = df[df["kind"] == "ball"]
