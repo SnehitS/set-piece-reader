@@ -77,3 +77,21 @@ def test_score_state_is_from_arsenals_side():
     assert score_state_of("2026-01-03_BOU_ARS", None) is None
     with pytest.raises(ValueError):
         score_state_of("2025-12-13_ARS_WOL", "one-nil")
+
+
+def test_free_kick_and_open_play_do_not_look_like_a_corner():
+    import numpy as np
+
+    from setpiece.ingest.find_corners import box_counts, looks_like_corner
+
+    ys = np.linspace(26, 42, 12)
+    corner = np.column_stack([np.linspace(98, 104, 12), ys])  # packed in the goal area
+    free_kick = np.column_stack([np.full(12, 90.5), ys])  # lined up near the edge of the box
+    open_play = np.column_stack([np.linspace(60, 100, 12), ys])
+    assert looks_like_corner(*box_counts(corner, 105.0))
+    assert not looks_like_corner(*box_counts(free_kick, 105.0))
+    assert not looks_like_corner(*box_counts(open_play, 105.0))
+    assert not looks_like_corner(*box_counts(corner, 0.0))  # the other goal
+    mirrored = corner.copy()
+    mirrored[:, 0] = 105 - mirrored[:, 0]
+    assert looks_like_corner(*box_counts(mirrored, 0.0))

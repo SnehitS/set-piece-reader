@@ -10,7 +10,7 @@
    not shown).
 3. In those intervals, frames are sampled at 5 fps, calibrated automatically (PnLCalib) and
    watched at all four corner flags (`vision.kickwatch`): a kick candidate is where the still
-   ball at a flag disappears. Candidates without a crowded box (>= 10 players) are open play.
+   ball at a flag disappears. Candidates without a crowd in the box and at the goal are open play or free kicks.
 4. Corners are matched to kicks in order of play (`match_corners`), so a replay or the
    previous corner's kick is not taken twice. The flag gives the side; the clock the score.
 
@@ -51,6 +51,8 @@ INDEX_FIELDS = ["match_id", "corner_no", "half", "video_time", "video_file", "si
 FLAGS = [(0.0, 0.0), (0.0, PITCH_WIDTH), (PITCH_LENGTH, 0.0), (PITCH_LENGTH, PITCH_WIDTH)]
 
 PEN_BOX_DEPTH, PEN_BOX_HALF_WIDTH = 16.5, 20.16
+NEAR_GOAL_M = 8.0
+MIN_NEAR_GOAL = 5  # within 8 m of the goal line: 8-16 at corners, 1-2 at a free kick
 MIN_IN_BOX = 10  # corners on the Wolves package: 12-16 in the box; open play: 0-8
 SAMPLE_FPS = 5.0
 # flag-watch settings for 5 fps samples (the defaults are for 25 fps)
@@ -97,22 +99,31 @@ class Located:
     clock_s: float | None = None
 
 
-def players_in_box(frame: np.ndarray, H: np.ndarray, goal_x: float, detector) -> int:
-    """People the detector finds standing in the penalty box at `goal_x` (0 or 105)."""
+def box_counts(xy: np.ndarray, goal_x: float) -> tuple[int, int]:
+    """(people in the penalty box, people in it within NEAR_GOAL_M of the goal line) for
+    pitch positions `xy` and the goal at `goal_x` (0 or 105)."""
+    depth = np.abs(xy[:, 0] - goal_x)
+    wide = np.abs(xy[:, 1] - PITCH_WIDTH / 2) <= PEN_BOX_HALF_WIDTH
+    return int((wide & (depth <= PEN_BOX_DEPTH)).sum()), int((wide & (depth <= NEAR_GOAL_M)).sum())
+
+
+def looks_like_corner(in_box: int, near_goal: int) -> bool:
+    """Crowded box, and the crowd is at the goal: open play has neither, a free kick from
+    outside the box has the crowd lined up near the edge of the box."""
+    return in_box >= MIN_IN_BOX and near_goal >= MIN_NEAR_GOAL
+
+
+def player_positions(frame: np.ndarray, H: np.ndarray, detector) -> np.ndarray:
+    """Pitch positions (broadcast frame) of the players and goalkeepers detected."""
     from setpiece.calib.homography import feet_points, project_points
 
     dets = detector(frame)
-    kinds = dets.data.get("kind", np.array(["player"] * len(dets)))
-    keep = np.isin(kinds, ["player", "goalkeeper"])
-    if not keep.any():
-        return 0
-    xy = project_points(H, feet_points(dets.xyxy[keep]))
-    return int(((np.abs(xy[:, 0] - goal_x) <= PEN_BOX_DEPTH)
-                & (np.abs(xy[:, 1] - PITCH_WIDTH / 2) <= PEN_BOX_HALF_WIDTH)).sum())
+    keep = np.isin(dets.data.get("kind", np.array([], dtype=str)), ["player", "goalkeeper"])
+    return project_points(H, feet_points(dets.xyxy[keep])) if keep.any() else np.zeros((0, 2))
 
 
-def locate_kicks(frames: list[np.ndarray], times: np.ndarray, model, detector=None,
-                 min_in_box: int = MIN_IN_BOX) -> list[Located]:
+def locate_kicks(frames: list[np.ndarray], times: np.ndarray, model,
+                 detector=None) -> list[Located]:
     """Kick candidates in sampled frames: calibrate (PnLCalib seeds + shot following), watch
     all four flags in every camera shot, then keep the candidates with a crowded box just
     before the kick (open play near a flag, with the camera panning past the flag pole, can
@@ -142,8 +153,8 @@ def locate_kicks(frames: list[np.ndarray], times: np.ndarray, model, detector=No
                 if not before:
                     continue
                 k = before[-1]
-                loc.in_box = players_in_box(frames[k], cal.H[k], fl[0], detector)
-                if loc.in_box < min_in_box:
+                loc.in_box, near = box_counts(player_positions(frames[k], cal.H[k], detector), fl[0])
+                if not looks_like_corner(loc.in_box, near):
                     continue
             out.append(loc)
     return out
