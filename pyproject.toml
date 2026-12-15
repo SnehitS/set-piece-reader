@@ -27,6 +27,7 @@ vision = [
     "umap-learn>=0.5.6",   # UMAP reduction of those embeddings before KMeans
     "shapely>=2.2.0",      # PnLCalib automatic calibration (calib/auto.py)
     "lsq-ellipse>=2.2.1",  # PnLCalib automatic calibration (calib/auto.py)
+    "rapidocr-onnxruntime>=1.4.4",  # scoreboard clock + score OCR (ingest/clock.py)
 ]
 ml = [
     "scikit-learn>=1.5",
