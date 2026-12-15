@@ -1,0 +1,198 @@
+{
+  "ARS": [
+    {
+      "name": "Raya",
+      "number": 1,
+      "foot": "R",
+      "pos": "G"
+    },
+    {
+      "name": "Gabriel",
+      "number": 6,
+      "foot": "L",
+      "pos": "CD-L"
+    },
+    {
+      "name": "Saliba",
+      "number": 2,
+      "foot": "R",
+      "pos": "CD-R"
+    },
+    {
+      "name": "Hincapie",
+      "number": 5,
+      "foot": "L",
+      "pos": "LB"
+    },
+    {
+      "name": "Timber",
+      "number": 12,
+      "foot": "R",
+      "pos": "RB"
+    },
+    {
+      "name": "Zubimendi",
+      "number": 36,
+      "foot": "R",
+      "pos": "CM"
+    },
+    {
+      "name": "Merino",
+      "number": 23,
+      "foot": "L",
+      "pos": "LM"
+    },
+    {
+      "name": "Odegaard",
+      "number": 8,
+      "foot": "L",
+      "pos": "RM"
+    },
+    {
+      "name": "Gyokeres",
+      "number": 14,
+      "foot": "R",
+      "pos": "F"
+    },
+    {
+      "name": "Trossard",
+      "number": 19,
+      "foot": "R",
+      "pos": "LF"
+    },
+    {
+      "name": "Saka",
+      "number": 7,
+      "foot": "L",
+      "pos": "RF"
+    },
+    {
+      "name": "Lewis-Skelly",
+      "number": 49,
+      "foot": "L",
+      "pos": "SUB"
+    },
+    {
+      "name": "Jesus",
+      "number": 9,
+      "foot": "R",
+      "pos": "SUB"
+    },
+    {
+      "name": "Madueke",
+      "number": 20,
+      "foot": "L",
+      "pos": "SUB"
+    },
+    {
+      "name": "White",
+      "number": 4,
+      "foot": "R",
+      "pos": "SUB"
+    },
+    {
+      "name": "Norgaard",
+      "number": 16,
+      "foot": "R",
+      "pos": "SUB"
+    }
+  ],
+  "OPP": [
+    {
+      "name": "Martínez",
+      "number": 23,
+      "foot": null,
+      "pos": "G"
+    },
+    {
+      "name": "Lindelöf",
+      "number": 3,
+      "foot": null,
+      "pos": "CD-L"
+    },
+    {
+      "name": "Konsa",
+      "number": 4,
+      "foot": null,
+      "pos": "CD-R"
+    },
+    {
+      "name": "Digne",
+      "number": 12,
+      "foot": null,
+      "pos": "LB"
+    },
+    {
+      "name": "Bogarde",
+      "number": 26,
+      "foot": null,
+      "pos": "RB"
+    },
+    {
+      "name": "Rogers",
+      "number": 27,
+      "foot": null,
+      "pos": "AM"
+    },
+    {
+      "name": "Tielemans",
+      "number": 8,
+      "foot": null,
+      "pos": "LM"
+    },
+    {
+      "name": "Onana",
+      "number": 24,
+      "foot": null,
+      "pos": "RM"
+    },
+    {
+      "name": "Watkins",
+      "number": 11,
+      "foot": null,
+      "pos": "F"
+    },
+    {
+      "name": "Buendía",
+      "number": 10,
+      "foot": null,
+      "pos": "AM-L"
+    },
+    {
+      "name": "Sancho",
+      "number": 19,
+      "foot": null,
+      "pos": "AM-R"
+    },
+    {
+      "name": "Hemmings",
+      "number": 53,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "Jimoh",
+      "number": 20,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "Malen",
+      "number": 17,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "McGinn",
+      "number": 7,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "García",
+      "number": 16,
+      "foot": null,
+      "pos": "SUB"
+    }
+  ]
+}

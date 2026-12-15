@@ -1,0 +1,198 @@
+{
+  "ARS": [
+    {
+      "name": "Raya",
+      "number": 1,
+      "foot": "R",
+      "pos": "G"
+    },
+    {
+      "name": "Saliba",
+      "number": 2,
+      "foot": "R",
+      "pos": "CD-L"
+    },
+    {
+      "name": "Timber",
+      "number": 12,
+      "foot": "R",
+      "pos": "CD-R"
+    },
+    {
+      "name": "Hincapie",
+      "number": 5,
+      "foot": "L",
+      "pos": "LB"
+    },
+    {
+      "name": "White",
+      "number": 4,
+      "foot": "R",
+      "pos": "RB"
+    },
+    {
+      "name": "Zubimendi",
+      "number": 36,
+      "foot": "R",
+      "pos": "CM"
+    },
+    {
+      "name": "Rice",
+      "number": 41,
+      "foot": "R",
+      "pos": "LM"
+    },
+    {
+      "name": "Eze",
+      "number": 10,
+      "foot": "R",
+      "pos": "RM"
+    },
+    {
+      "name": "Gyokeres",
+      "number": 14,
+      "foot": "R",
+      "pos": "F"
+    },
+    {
+      "name": "Martinelli",
+      "number": 11,
+      "foot": "R",
+      "pos": "LF"
+    },
+    {
+      "name": "Saka",
+      "number": 7,
+      "foot": "L",
+      "pos": "RF"
+    },
+    {
+      "name": "Odegaard",
+      "number": 8,
+      "foot": "L",
+      "pos": "SUB"
+    },
+    {
+      "name": "Trossard",
+      "number": 19,
+      "foot": "R",
+      "pos": "SUB"
+    },
+    {
+      "name": "Lewis-Skelly",
+      "number": 49,
+      "foot": "L",
+      "pos": "SUB"
+    },
+    {
+      "name": "Merino",
+      "number": 23,
+      "foot": "L",
+      "pos": "SUB"
+    },
+    {
+      "name": "Jesus",
+      "number": 9,
+      "foot": "R",
+      "pos": "SUB"
+    }
+  ],
+  "OPP": [
+    {
+      "name": "Johnstone",
+      "number": 31,
+      "foot": null,
+      "pos": "G"
+    },
+    {
+      "name": "Agbadou",
+      "number": 12,
+      "foot": null,
+      "pos": "CD"
+    },
+    {
+      "name": "Gomes",
+      "number": 24,
+      "foot": null,
+      "pos": "CD-L"
+    },
+    {
+      "name": "Mosquera",
+      "number": 15,
+      "foot": null,
+      "pos": "CD-R"
+    },
+    {
+      "name": "Krejcí",
+      "number": 37,
+      "foot": null,
+      "pos": "CM-L"
+    },
+    {
+      "name": "Gomes",
+      "number": 8,
+      "foot": null,
+      "pos": "CM-R"
+    },
+    {
+      "name": "André",
+      "number": 7,
+      "foot": null,
+      "pos": "AM"
+    },
+    {
+      "name": "Møller Wolfe",
+      "number": 6,
+      "foot": null,
+      "pos": "LM"
+    },
+    {
+      "name": "Doherty",
+      "number": 2,
+      "foot": null,
+      "pos": "RM"
+    },
+    {
+      "name": "Hee-Chan",
+      "number": 11,
+      "foot": null,
+      "pos": "CF-L"
+    },
+    {
+      "name": "Larsen",
+      "number": 9,
+      "foot": null,
+      "pos": "CF-R"
+    },
+    {
+      "name": "Tchatchoua",
+      "number": 38,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "López",
+      "number": 28,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "Arokodare",
+      "number": 14,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "Mané",
+      "number": 36,
+      "foot": null,
+      "pos": "SUB"
+    },
+    {
+      "name": "Arias",
+      "number": 10,
+      "foot": null,
+      "pos": "SUB"
+    }
+  ]
+}
