@@ -12,7 +12,22 @@ How to go from match footage to verified corners. Only Arsenal matches on or aft
 - Prefer 1080p at 25 or 50 fps. Clips are resampled to 25 fps.
 - Name files `YYYY-MM-DD_HOME_AWAY_H1.mp4` / `_H2.mp4`, e.g. `2024-11-23_ARS_NFO_H1.mp4`.
 
-## 2. Log each Arsenal corner in `data/meta/corners_index.csv`
+## 2. Find the corners automatically
+
+```bash
+py scripts/fetch_espn_corners.py 740714            # ESPN event id: corner minutes + lineups
+py -m setpiece.ingest.find_corners data/raw/2025-12-13_ARS_WOL_nbc1080.mp4 \
+    --match-id 2025-12-13_ARS_WOL --write          # adds the corners it finds to the index
+```
+
+The finder reads the scoreboard clock (and score) once a second, maps each ESPN corner minute
+to the video intervals that show it, and finds the kick there by watching the corner flags for
+the still ball to leave. It writes `video_time`, `side` and `score`; the taker comes from ESPN
+when the commentary names one. Corners it cannot find (not shown, or shown only in close-up)
+are listed: add those by hand as below, or skip them. Clock readings are cached in
+`data/clock/`.
+
+### 2b. Or log corners by hand in `data/meta/corners_index.csv`
 
 Copy the header from `data/meta/corners_index.example.csv` (or run
 `py -m setpiece.cli index-template data/meta/corners_index.csv`). One row per corner:
@@ -29,6 +44,7 @@ Copy the header from `data/meta/corners_index.example.csv` (or run
 | taker_foot | `R` or `L` |
 | minute | match minute |
 | notes | anything odd (short-corner re-take, VAR, camera cut...) |
+| score | optional: score at the kick as on the scoreboard, home-away (e.g. `1-0`) |
 
 Check it with `py -m setpiece.cli check-index data/meta/corners_index.csv`.
 

@@ -204,6 +204,16 @@ def clock_runs(samples: pd.DataFrame, tol_s: float = 1.5, min_n: int = 3,
     return out
 
 
+def run_at(runs: Sequence[Run], video_s: float, tol_s: float = 3.0) -> Run | None:
+    """The live stretch showing `video_s`: the one containing it, else the nearest within
+    `tol_s` (the scoreboard fades in shortly after a cut)."""
+    def gap(r: Run) -> float:
+        return max(r.video_lo - video_s, video_s - r.video_hi, 0.0)
+
+    best = min(runs, key=gap, default=None)
+    return best if best is not None and gap(best) <= tol_s else None
+
+
 def minute_clock_range(minute: int, stoppage: int = 0, after_s: float = 90.0) -> tuple[float, float]:
     """Clock seconds in which a corner listed at a match-feed minute is taken.
 

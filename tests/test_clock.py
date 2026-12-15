@@ -8,6 +8,7 @@ from setpiece.ingest.clock import (
     minute_clock_range,
     parse_clock,
     parse_score,
+    run_at,
     score_at,
     video_windows,
 )
@@ -56,3 +57,10 @@ def test_score_at_takes_the_last_reading_before():
     assert score_at(s, 5) == (0, 0)
     assert score_at(s, 15) == (1, 0)
     assert score_at(s, -1) is None
+
+
+def test_run_at_a_cut_prefers_the_stretch_that_contains_the_time():
+    s = _samples([(0, 20, 28 * 60, (0, 0)), (21, 40, 32 * 60 + 40, (0, 0))])
+    runs = clock_runs(s)
+    assert run_at(runs, 21.5).clock(21.5) == 32 * 60 + 40.5  # 1.5 s after the cut, not 28:21
+    assert run_at(runs, 60.0) is None

@@ -95,6 +95,7 @@ class KickWatch:
     n_ball_px: int = 0
     back: float = 0.0  # share of ball pixels that look like background after the kick
     presence: dict[int, float] | None = None
+    ball: np.ndarray | None = None  # patch mask of the ball pixels
 
 
 def kick_from_patches(
@@ -158,7 +159,7 @@ def kick_from_patches(
             best, best_k, best_step = sse, k, step
     presence = {int(f): float(p) for f, p in zip(fr, pr)}
     if best_k is None or best_step < th["min_step"]:
-        return KickWatch(None, best_step, n_ball, back, presence)
+        return KickWatch(None, best_step, n_ball, back, presence, ball)
     high = pr[:best_k].mean() - th["reseen_drop"]
     k = best_k
     for j in range(best_k, len(pr)):
@@ -167,8 +168,8 @@ def kick_from_patches(
         if pr[j] >= high:
             k = j + 1
     if k >= len(pr):
-        return KickWatch(None, best_step, n_ball, back, presence)
-    return KickWatch(int(fr[k]), float(best_step), n_ball, back, presence)
+        return KickWatch(None, best_step, n_ball, back, presence, ball)
+    return KickWatch(int(fr[k]), float(best_step), n_ball, back, presence, ball)
 
 
 def kick_by_shot(
