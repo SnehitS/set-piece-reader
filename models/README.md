@@ -8,6 +8,7 @@ Weights are not committed (only this README is). The vision pipeline
 | `models/football-player-detection.pt` | YOLOv8 detector, classes `ball`, `goalkeeper`, `player`, `referee` | yes |
 | `models/football-pitch-detection.pt` | YOLOv8-pose pitch model, 32 keypoints (Roboflow `SoccerPitchConfiguration` order) | yes |
 | `models/football-ball-detection.pt` | YOLOv8 high-resolution ball detector (used with tiled inference) | optional |
+| `models/pnlcalib/` | PnLCalib camera calibration (code + `SV_kp` + `SV_lines`), used by `calib/auto.py` | recommended: without it every clip needs click-to-calibrate |
 
 ## Where to get them
 
@@ -31,3 +32,21 @@ or train your own with the Roboflow Universe datasets `football-players-detectio
 
 The keypoint model must use the 32-point order documented in `src/setpiece/calib/homography.py`.
 If your detector uses different class names, map them in `configs/vision.yaml` (`detector.class_names`).
+
+## Automatic calibration: PnLCalib
+
+`calib/auto.py` calibrates the camera with PnLCalib (https://github.com/mguti97/PnLCalib,
+SoccerNet-trained keypoint and line HRNets). The code is GPL-2.0 and the weights CC BY 4.0, so
+neither is vendored: both live under `models/pnlcalib/` (gitignored) and are loaded at runtime.
+From the repo root (about 560 MB):
+
+```bash
+mkdir -p models/pnlcalib && cd models/pnlcalib
+curl -L -o repo.zip https://github.com/mguti97/PnLCalib/archive/refs/heads/main.zip && unzip -q repo.zip
+curl -L -o SV_kp    https://github.com/mguti97/PnLCalib/releases/download/v1.0.0/SV_kp
+curl -L -o SV_lines https://github.com/mguti97/PnLCalib/releases/download/v1.0.0/SV_lines
+```
+
+Expected layout: `models/pnlcalib/PnLCalib-main/{model,utils,config}`, `models/pnlcalib/SV_kp`,
+`models/pnlcalib/SV_lines`. Its extra Python deps (`shapely`, `lsq-ellipse`) are in the
+`vision` extra.

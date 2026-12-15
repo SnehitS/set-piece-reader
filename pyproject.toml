@@ -25,6 +25,8 @@ vision = [
     "lap>=0.5.12",  # required by the Ultralytics ByteTrack used in vision/track.py
     "transformers>=4.45",  # SigLIP crop embeddings for the team classifier (vision/team.py)
     "umap-learn>=0.5.6",   # UMAP reduction of those embeddings before KMeans
+    "shapely>=2.2.0",      # PnLCalib automatic calibration (calib/auto.py)
+    "lsq-ellipse>=2.2.1",  # PnLCalib automatic calibration (calib/auto.py)
 ]
 ml = [
     "scikit-learn>=1.5",

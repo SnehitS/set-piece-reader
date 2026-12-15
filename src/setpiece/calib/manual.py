@@ -1,7 +1,9 @@
 """Click-to-calibrate: hand-placed pitch landmarks on one frame, carried through the shot.
 
 The 32-point keypoint model does not generalise to every broadcast angle (it fails on the high,
-steep Premier League corner camera). This module is the reliable fallback:
+steep Premier League corner camera). Automatic calibration (`calib.auto`, PnLCalib) now covers
+most clips; clicks are the fallback for shots it cannot calibrate, and win where both exist.
+`calibrate_frames` follows the camera from either kind of seed.
 
 1. On one wide frame of the corner, click 4+ named landmarks (`py -m setpiece.calib.click`).
    They are saved to `data/labels/{clip}.calib.json`.
@@ -175,9 +177,21 @@ class ClipCalibration:
     shots: np.ndarray
 
 
+def detect_shots(frames: list[np.ndarray], hist_threshold: float = 0.4) -> np.ndarray:
+    """Shot number of every frame (a new shot starts at each detected cut)."""
+    det = ShotBoundaryDetector(hist_threshold)
+    shots = np.zeros(len(frames), dtype=int)
+    s = 0
+    for i, f in enumerate(frames):
+        if det.update(f):
+            s += 1
+        shots[i] = s
+    return shots
+
+
 def calibrate_frames(
     frames: list[np.ndarray],
-    calib: ManualCalibration,
+    calib: ManualCalibration | None,
     hist_threshold: float = 0.4,
     min_inlier_frac: float = 0.35,
     refine: bool = True,
@@ -185,8 +199,14 @@ def calibrate_frames(
     transfer_min_inlier_frac: float = 0.8,
     transfer_max_median_px: float = 1.5,
     min_green: float = 0.25,
+    model: object | None = None,
 ) -> ClipCalibration:
     """Per-frame homographies for every shot that contains an anchor.
+
+    `calib` holds the hand anchors (None = no clicks). With `model` (`calib.auto.PnLCalib`),
+    every shot without a hand anchor also gets an automatic seed when the model's camera,
+    snapped to the lines, agrees with the markings (`calib.auto.find_seeds`). Hand anchors
+    win over automatic seeds in their shot.
 
     From each anchor, walk forward and backward through its shot: predict with camera motion,
     then refine on the lines. A refined fit is kept only if enough marking samples agree
@@ -198,13 +218,8 @@ def calibrate_frames(
     earlier or later passes, a replay angle or close-up does not).
     """
     n = len(frames)
-    det = ShotBoundaryDetector(hist_threshold)
-    shots = np.zeros(n, dtype=int)
-    s = 0
-    for i, f in enumerate(frames):
-        if det.update(f):
-            s += 1
-        shots[i] = s
+    shots = detect_shots(frames, hist_threshold)
+    anchors = [] if calib is None else calib.anchors
     Hs: list[np.ndarray | None] = [None] * n
     med = np.full(n, np.nan)
     frac = np.full(n, np.nan)
@@ -234,15 +249,26 @@ def calibrate_frames(
                 Hs[j + direction] = H
                 j += direction
 
-    anchor_frames = {a.frame for a in calib.anchors}
-    for a in sorted(calib.anchors, key=lambda a: a.frame):
+    seeds: list[tuple[int, LineFit]] = []
+    for a in sorted(anchors, key=lambda a: a.frame):
         if not 0 <= a.frame < n:
             raise ValueError(f"anchor frame {a.frame} outside clip (0..{n - 1})")
-        fit = fit_anchor(a, frames[a.frame] if refine else None)
-        Hs[a.frame], med[a.frame], frac[a.frame] = fit.H, fit.median_px, fit.inlier_frac
-        spread(a.frame, fit.H, anchor_frames)
+        seeds.append((a.frame, fit_anchor(a, frames[a.frame] if refine else None)))
+    if model is not None:
+        from setpiece.calib.auto import find_seeds
 
-    if transfer and refine and calib.anchors:
+        hand_shots = {int(shots[f]) for f, _ in seeds}
+        free = np.array([-1 if int(sh) in hand_shots else sh for sh in shots])
+        for sd in find_seeds(frames, free, model, min_green=min_green):
+            if free[sd.frame] >= 0:
+                seeds.append((sd.frame, sd.fit))
+
+    seed_frames = {f for f, _ in seeds}
+    for f, fit in sorted(seeds, key=lambda t: t[0]):
+        Hs[f], med[f], frac[f] = fit.H, fit.median_px, fit.inlier_frac
+        spread(f, fit.H, seed_frames)
+
+    if transfer and refine and seeds:
         from setpiece.ingest.shots import green_fraction
 
         done = {int(shots[f]) for f in range(n) if Hs[f] is not None}
@@ -269,13 +295,21 @@ def read_frames(path: str | Path) -> list[np.ndarray]:
 
 
 def calibrate_clip(clip: str | Path, calib: ManualCalibration | str | Path | None = None,
-                   **kw: object) -> ClipCalibration:
-    """Load a clip and its hand calibration (default: data/labels/{clip}.calib.json)."""
+                   model: object | None = None, **kw: object) -> ClipCalibration:
+    """Calibrate a clip from its hand calibration and/or an automatic `model`.
+
+    `calib` None = data/labels/{clip}.calib.json if it exists, else no hand anchors (then
+    `model` is needed).
+    """
     if calib is None:
         calib = calib_path(clip)
-    if not isinstance(calib, ManualCalibration):
+        if not Path(calib).exists():
+            calib = None
+    if calib is not None and not isinstance(calib, ManualCalibration):
         calib = ManualCalibration.load(calib)
-    return calibrate_frames(read_frames(clip), calib, **kw)  # type: ignore[arg-type]
+    if calib is None and model is None:
+        raise ValueError(f"no hand calibration for {clip} and no automatic model")
+    return calibrate_frames(read_frames(clip), calib, model=model, **kw)  # type: ignore[arg-type]
 
 
 def project_landmarks(H: np.ndarray, names: Iterable[str] | None = None) -> dict[str, np.ndarray]:
