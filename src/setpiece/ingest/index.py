@@ -12,6 +12,8 @@ File: `data/meta/corners_index.csv`, one row per corner:
     taker_foot   L / R (may be blank)
     minute       match minute (may be blank)
     notes        free text
+    score        optional: score at the kick as on the scoreboard, "home-away" (e.g. 1-0);
+                 written by `ingest.find_corners` from the broadcast clock
 
 `load_index` adds `corner_id`, `video_time_s`, `season` and `jover_era`.
 """
@@ -46,6 +48,22 @@ INDEX_COLUMNS = [
     "minute",
     "notes",
 ]
+
+_SCORE = re.compile(r"^(\d{1,2})-(\d{1,2})$")
+
+
+def score_state_of(match_id: str, score: str | None, team: str = "ARS") -> int | None:
+    """Goal difference for `team` from a "home-away" score: ARS v WOL at 1-0 -> +1,
+    BOU v ARS at 1-0 -> -1. None if the score is blank."""
+    if score is None or str(score).strip() == "":
+        return None
+    m = _SCORE.match(str(score).strip())
+    if not m:
+        raise ValueError(f"bad score {score!r}; expected home-away like 1-0")
+    home, away = int(m.group(1)), int(m.group(2))
+    _, home_team, _ = parse_match_id(match_id)
+    return home - away if home_team == team else away - home
+
 
 _TIME = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$")
 
@@ -132,6 +150,8 @@ def load_index(path: str | Path = INDEX_PATH) -> pd.DataFrame:
             errors.append(f"row {i + 2}: half={row['half']} must be 1-4")
         if not pd.isna(row["corner_no"]) and row["corner_no"] < 1:
             errors.append(f"row {i + 2}: corner_no must be >= 1")
+        if row.get("score", "") not in ("", None) and not _SCORE.match(str(row["score"])):
+            errors.append(f"row {i + 2}: score={row['score']!r} must be home-away like 1-0")
     if errors:
         raise ValueError("invalid corners index:\n  " + "\n  ".join(errors))
 

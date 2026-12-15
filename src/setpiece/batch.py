@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from setpiece.ingest.index import INDEX_PATH, load_index
+from setpiece.ingest.index import INDEX_PATH, load_index, score_state_of
 
 RAW_DIR = Path("data/raw")
 CLIPS_DIR = Path("data/clips")
@@ -115,6 +115,7 @@ def process_corner(row: pd.Series, root: Path = Path("."), force: bool = False,
                 taker_foot=foot if foot in ("L", "R") else None,
                 taker_name=row.get("taker") or None,
                 minute=int(row["minute"]) if pd.notna(row.get("minute")) else None,
+                score_state=score_state_of(row["match_id"], row.get("score")),
             )
             rec.save(draft)
             res.steps.append("draft")
