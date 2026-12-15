@@ -47,6 +47,7 @@ from setpiece.vision.detect import (
     YoloDetector,
     best_ball,
 )
+from setpiece.vision.kickwatch import flag_patch, kick_from_patches
 from setpiece.vision.team import (
     attacking_cluster,
     classify_crops,
@@ -103,6 +104,7 @@ DEFAULTS: dict[str, Any] = {
         "search_s": 3.0,
         "single_shot": True,
         "max_hidden_s": 1.0,
+        "flag_watch": True,
     },
     # colour won the broadcast-sample comparison (see configs/vision.yaml); siglip is opt-in
     "team": {"method": "colour", "siglip": {}},
@@ -312,6 +314,10 @@ def frames_to_tracks(
     seen: dict[int, int] = {}  # track id -> player observations so far
     kept: dict[int, int] = {}  # track id -> crops stored
     ball_cands: list[tuple[int, float, float, float]] = []  # frame, u, v, conf
+    # top-down patches around each corner flag (broadcast frame), for the flag watch
+    flags_b = [(0.0, 0.0), (0.0, PITCH_WIDTH), (PITCH_LENGTH, 0.0), (PITCH_LENGTH, PITCH_WIDTH)]
+    flag_patches: dict[tuple[float, float], dict[int, tuple]] = {f: {} for f in flags_b}
+    watch = bool(cfg["kick"].get("flag_watch", True)) and kick_frame is None
 
     shot = 0
     for i, frame in enumerate(frames):
@@ -343,6 +349,11 @@ def frames_to_tracks(
         frame_wide.append(wide)
         if not wide:
             continue
+        if watch and raw_H[-1] is not None:
+            for fl in flags_b:
+                pt = flag_patch(frame, raw_H[-1], fl)
+                if pt is not None:
+                    flag_patches[fl][i] = pt
 
         dets = detector(frame)
         kinds = _kinds(dets)
@@ -426,6 +437,16 @@ def frames_to_tracks(
         side = infer_side(xy_n[is_ball & early], xy_n[~is_ball & early])
         inferred["side"] = side
     flag = corner_flag(side)
+    kick_source = "given" if kick_frame is not None else None
+    expect = round(cfg["kick"]["default_s"] * fps)
+    win = round(cfg["kick"].get("search_s", 3.0) * fps)
+    if kick_frame is None and watch:
+        # the ball standing still at the flag, then gone (vision.kickwatch)
+        fb = flag if attacking_right else (PITCH_LENGTH - flag[0], PITCH_WIDTH - flag[1])
+        pts = {f: p for f, p in flag_patches[fb].items() if mask[f]}
+        kw = kick_from_patches(pts, (expect - win, expect + win) if expect < n else None)
+        if kw.frame is not None:
+            kick_frame, kick_source = kw.frame, "flag"
     if kick_frame is None:
         ball_xy = np.full((n, 2), np.nan)
         b = df[df["kind"] == "ball"]
@@ -433,13 +454,13 @@ def frames_to_tracks(
         # clips are cut around the indexed kick time: ignore ball sightings far from it (a
         # false ball near the flag seconds later must not become the kick). Clips too short to
         # contain the expected time (not cut by cut_corner_clip) are searched whole.
-        expect = round(cfg["kick"]["default_s"] * fps)
-        win = round(cfg["kick"].get("search_s", 3.0) * fps)
         kick_frame = estimate_kick_frame(
             ball_xy, flag, cfg["kick"]["arc_radius_m"], cfg["kick"]["confirm_frames"],
             window=(expect - win, expect + win) if expect < n else None,
         )
+        kick_source = "ball"
         if kick_frame is None:
+            kick_source = "default"
             kick_frame = min(n - 1, round(cfg["kick"]["default_s"] * fps))
             warnings.warn(f"kick frame not found from the ball; using default frame {kick_frame}")
 
@@ -490,6 +511,7 @@ def frames_to_tracks(
         attacking_right=bool(attacking_right),
         inferred=sorted(inferred),
         corner_shot=-1 if kick_shot is None else int(kick_shot),
+        kick_source=kick_source,
     )
     if homographies_out is not None:  # image -> broadcast-pitch H per frame (None = unusable)
         homographies_out.extend(Hs)
@@ -701,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
     df.to_parquet(a.out, index=False)
     save_homographies(homography_path(a.out), Hs)
     print(
-        f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']}, "
+        f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']} ({df.attrs.get('kick_source')}), "
         f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px, "
         f"calib {df.attrs.get('calibration')}, side {df.attrs['side']}, attacking {'right' if df.attrs['attacking_right'] else 'left'}"
         f"{' (inferred: ' + ', '.join(df.attrs['inferred']) + ')' if df.attrs['inferred'] else ''}"

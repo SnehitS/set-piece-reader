@@ -343,7 +343,9 @@ def test_pipeline_end_to_end_with_mock_models(side):
     )
     validate_tracks(df)
     assert set(df["kind"]) == {"player", "goalkeeper", "referee", "ball"}
-    assert abs(df.attrs["kick_frame"] - (FakeScene.KICK + 2)) <= 1
+    # flag watch sees the ball leave at KICK; the ball track confirms it ~2 frames later
+    assert FakeScene.KICK <= df.attrs["kick_frame"] <= FakeScene.KICK + 3
+    assert df.attrs["kick_source"] in ("flag", "ball")
     assert df.attrs["wide_frames"] == 1.0
     assert np.allclose(df["t"], (df["frame"] - df.attrs["kick_frame"]) / 25.0)
     assert df["track_id"].nunique() == len(scene.people) + 1
@@ -398,3 +400,4 @@ def test_corner_shot_keeps_the_kick_shot_or_the_one_right_after_a_cut():
     assert corner_shot(shots, mask, 12, 25) == (16, 2)  # hidden by the cut: 2nd frame of shot 2
     assert corner_shot(shots, mask, 12, 2) == (12, None)  # wide shot starts too late
     assert corner_shot(shots, mask, 5, 25) == (5, 0)
+
