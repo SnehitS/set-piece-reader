@@ -50,11 +50,13 @@ py -m setpiece.batch            # clips -> tracks -> overlay stills -> draft rec
 Look at `outputs/overlays/*.jpg`. The magenta pitch lines should sit on the real markings
 and the dots should sit on players' feet. `outputs/batch_summary.csv` lists failures and warnings.
 
-### 4b. Click-to-calibrate (when the lines are off or the overlay says "no homography")
+### 4b. Click-to-calibrate (only when the lines are off or the overlay says "no homography")
 
-The automatic pitch-keypoint model fails on some broadcast angles, including the high, steep
-camera Premier League broadcasts use for corners. For those clips, place the landmarks yourself
-(about 20 s per corner):
+Calibration is automatic when PnLCalib is installed (`models/README.md`): every wide shot is
+calibrated from the image alone and snapped to the painted lines. `outputs/batch_summary.csv`
+says "keypoint-model calibration only" when it was not available or failed. Only then, or if an
+overlay's lines are visibly off, place the landmarks yourself (about 20 s per corner). Clicks win
+over the automatic calibration in their shot:
 
 ```bash
 py -m setpiece.calib.click data/clips/2025-12-13_ARS_WOL_04.mp4   # --goal L for the left goal
