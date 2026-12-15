@@ -401,3 +401,24 @@ def test_corner_shot_keeps_the_kick_shot_or_the_one_right_after_a_cut():
     assert corner_shot(shots, mask, 12, 2) == (12, None)  # wide shot starts too late
     assert corner_shot(shots, mask, 5, 25) == (5, 0)
 
+
+def test_find_goalkeeper_is_the_odd_kit_in_the_goal_mouth():
+    from setpiece.vision.team import find_goalkeeper
+
+    rng = np.random.default_rng(0)
+    red, teal, black = np.eye(3)[0] * 1.0, np.eye(3)[1] * 1.0, np.eye(3)[2] * 1.0
+    feats, cluster, pos = {}, {}, {}
+    for t in range(16):  # 8 red attackers, 8 teal defenders, spread over the box
+        base, c = (red, 0) if t < 8 else (teal, 1)
+        feats[t] = base + rng.normal(0, 0.05, 3)
+        cluster[t] = c
+        pos[t] = np.array([96.0 + (t % 5), 28.0 + t % 12])
+    pos[3] = np.array([104.0, 34.0])  # an attacker crowding the keeper: right kit, in the goal
+    feats[99], cluster[99], pos[99] = black + rng.normal(0, 0.05, 3), 1, np.array([104.5, 33.5])
+    assert find_goalkeeper(feats, cluster, pos) == 99
+    pos[99] = np.array([90.0, 34.0])  # odd kit but nowhere near the goal: not the keeper
+    assert find_goalkeeper(feats, cluster, pos) is None
+    pos[99] = np.array([104.5, 33.5])
+    feats[99] = teal + rng.normal(0, 0.05, 3)  # keeper in the defenders' colour: no outlier
+    assert find_goalkeeper(feats, cluster, pos) is None
+

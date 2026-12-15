@@ -131,6 +131,47 @@ def goalkeeper_team(x_normalised: float) -> str:
     return "def" if x_normalised >= PITCH_LENGTH / 2 else "att"
 
 
+GOAL_MOUTH = {"min_x": 101.5, "y": (28.0, 40.0)}  # normalised frame: in front of the goal at x = 105
+GK_OUTLIER = 2.0  # GK kit must be this many typical spreads away from both team colours
+
+
+def find_goalkeeper(
+    track_feats: Mapping[int, np.ndarray],
+    track_cluster: Mapping[int, int],
+    positions: Mapping[int, np.ndarray],
+    min_score: float = GK_OUTLIER,
+) -> int | None:
+    """Track id of the defending goalkeeper among tracks the detector called "player".
+
+    The detector rarely labels the keeper in a crowded goal, so he gets split into one of the
+    two team colours. But his kit matches neither: among players standing in the goal mouth
+    (positions in the normalised frame, attack toward x = 105), the keeper is the one whose
+    mean colour feature is furthest from both team centroids, measured in units of the typical
+    distance of a track to its own centroid. None if nobody stands out by `min_score`.
+    """
+    tids = [t for t in track_feats if t in track_cluster]
+    if len(tids) < 4:
+        return None
+    X = np.stack([track_feats[t] for t in tids])
+    lab = np.array([track_cluster[t] for t in tids])
+    cents = {c: X[lab == c].mean(0) for c in set(lab.tolist())}
+    own = np.array([np.linalg.norm(x - cents[c]) for x, c in zip(X, lab)])
+    spread = float(np.median(own))
+    if spread <= 0:
+        return None
+    best, best_score = None, min_score
+    for t, x in zip(tids, X):
+        xy = positions.get(t)
+        if xy is None or not np.all(np.isfinite(xy)):
+            continue
+        if not (xy[0] >= GOAL_MOUTH["min_x"] and GOAL_MOUTH["y"][0] <= xy[1] <= GOAL_MOUTH["y"][1]):
+            continue
+        score = min(np.linalg.norm(x - c) for c in cents.values()) / spread
+        if score >= best_score:
+            best, best_score = t, score
+    return best
+
+
 # ---------- classifiers with a common fit(crops) / predict(crops) interface ----------
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
