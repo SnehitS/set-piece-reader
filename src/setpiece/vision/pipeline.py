@@ -82,6 +82,8 @@ DEFAULTS: dict[str, Any] = {
         "max_interp_gap": 10,
     },
     "keypoints": {"conf": 0.5},
+    # automatic calibration (calib.auto, PnLCalib); the keypoint model is only a fallback
+    "calibration": {"auto": True, "pnlcalib_dir": "models/pnlcalib"},
     "homography": {
         "min_keypoints": 4,
         "ransac_threshold_m": 1.0,
@@ -94,7 +96,14 @@ DEFAULTS: dict[str, Any] = {
         "wide_min_green": 0.25,
         "wide_shot_fraction": 0.5,
     },
-    "kick": {"arc_radius_m": 3.0, "confirm_frames": 3, "default_s": 8.0},
+    "kick": {
+        "arc_radius_m": 3.0,
+        "confirm_frames": 3,
+        "default_s": 8.0,
+        "search_s": 3.0,
+        "single_shot": True,
+        "max_hidden_s": 1.0,
+    },
     # colour won the broadcast-sample comparison (see configs/vision.yaml); siglip is opt-in
     "team": {"method": "colour", "siglip": {}},
 }
@@ -118,6 +127,8 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
     cfg["models"] = {
         k: str(p if Path(p).is_absolute() else root / p) for k, p in cfg["models"].items()
     }
+    pnl = Path(cfg["calibration"]["pnlcalib_dir"])
+    cfg["calibration"]["pnlcalib_dir"] = str(pnl if pnl.is_absolute() else root / pnl)
     return cfg
 
 
@@ -127,14 +138,20 @@ def corner_flag(side: Side) -> tuple[float, float]:
 
 
 def estimate_kick_frame(
-    ball_xy: np.ndarray, flag_xy: tuple[float, float], radius: float = 3.0, confirm: int = 3
+    ball_xy: np.ndarray, flag_xy: tuple[float, float], radius: float = 3.0, confirm: int = 3,
+    window: tuple[int, int] | None = None,
 ) -> int | None:
     """First frame where the ball leaves the corner-arc area for good.
 
     `ball_xy` is (n_frames, 2) in the normalised frame, NaN where unseen. The ball must first be
     seen within `radius` of the flag; the kick is the first later observation outside it that is
-    followed by `confirm` consecutive outside observations in total.
+    followed by `confirm` consecutive outside observations in total. With `window` = (lo, hi),
+    only sightings in frames lo..hi count (the kick is known to be near the clip's index time).
     """
+    if window is not None:
+        ball_xy = np.array(ball_xy, dtype=float)
+        ball_xy[: max(0, window[0])] = np.nan
+        ball_xy[window[1] + 1 :] = np.nan
     d = np.hypot(ball_xy[:, 0] - flag_xy[0], ball_xy[:, 1] - flag_xy[1])
     near = np.flatnonzero(np.isfinite(d) & (d <= radius))
     if len(near) == 0:
@@ -151,6 +168,26 @@ def estimate_kick_frame(
         else:
             count = 0
     return None
+
+
+def corner_shot(
+    shots: np.ndarray, mask: np.ndarray, kick_frame: int, max_hidden: int
+) -> tuple[int, int | None]:
+    """(kick frame, shot id) of the camera shot that shows the corner.
+
+    If the kick frame is in a wide shot, that shot. If it falls in a cut or close-up (the
+    broadcast often cuts away at the moment of the kick) and a wide shot starts within
+    `max_hidden` frames, the kick moves to that shot's second frame, so its first frame stands
+    for the setup. Shot None = no wide shot at the kick: keep the whole clip.
+    """
+    if mask[kick_frame]:
+        return kick_frame, int(shots[kick_frame])
+    later = np.flatnonzero(mask[kick_frame + 1 : kick_frame + 1 + max_hidden])
+    if len(later):
+        start = kick_frame + 1 + int(later[0])
+        if start + 1 < len(shots) and shots[start + 1] == shots[start]:
+            return start + 1, int(shots[start])
+    return kick_frame, None
 
 
 def infer_attacking_right(xy_broadcast: np.ndarray) -> bool:
@@ -393,12 +430,35 @@ def frames_to_tracks(
         ball_xy = np.full((n, 2), np.nan)
         b = df[df["kind"] == "ball"]
         ball_xy[b["frame"].to_numpy(dtype=int)] = b[["xn", "yn"]].to_numpy()
+        # clips are cut around the indexed kick time: ignore ball sightings far from it (a
+        # false ball near the flag seconds later must not become the kick). Clips too short to
+        # contain the expected time (not cut by cut_corner_clip) are searched whole.
+        expect = round(cfg["kick"]["default_s"] * fps)
+        win = round(cfg["kick"].get("search_s", 3.0) * fps)
         kick_frame = estimate_kick_frame(
-            ball_xy, flag, cfg["kick"]["arc_radius_m"], cfg["kick"]["confirm_frames"]
+            ball_xy, flag, cfg["kick"]["arc_radius_m"], cfg["kick"]["confirm_frames"],
+            window=(expect - win, expect + win) if expect < n else None,
         )
         if kick_frame is None:
             kick_frame = min(n - 1, round(cfg["kick"]["default_s"] * fps))
             warnings.warn(f"kick frame not found from the ball; using default frame {kick_frame}")
+
+    # Keep only the camera shot that shows the corner. Highlights packages jump in time at
+    # cuts: the shot before the corner can be a different moment of the match (and the shot
+    # after it a replay), whose players must not become the setup or the runs.
+    kick_shot = None
+    if cfg["kick"].get("single_shot", True):
+        kick_frame, kick_shot = corner_shot(
+            shots, mask, int(kick_frame), round(cfg["kick"].get("max_hidden_s", 1.0) * fps)
+        )
+        if kick_shot is None:
+            warnings.warn("no wide shot at the kick; keeping every wide shot of the clip")
+        else:
+            keep = shots == kick_shot
+            mask &= keep
+            df = df[keep[df["frame"].to_numpy(dtype=int)]].reset_index(drop=True)
+            for f in np.flatnonzero(~keep):
+                Hs[f] = None
 
     df["team"] = _assign_teams(df, crops, kick_frame, flag, team_clf)
 
@@ -429,6 +489,7 @@ def frames_to_tracks(
         side=side,
         attacking_right=bool(attacking_right),
         inferred=sorted(inferred),
+        corner_shot=-1 if kick_shot is None else int(kick_shot),
     )
     if homographies_out is not None:  # image -> broadcast-pitch H per frame (None = unusable)
         homographies_out.extend(Hs)
@@ -499,6 +560,21 @@ def build_models(
     return detector, kp, ball
 
 
+_PNL: dict[str, Any] = {}
+
+
+def _pnlcalib(root: Path, device: str) -> Any:
+    """PnLCalib loaded once per process (two ~250 MB HRNets)."""
+    from setpiece.calib.auto import PnLCalib
+
+    key = f"{root}|{device}"
+    if key not in _PNL:
+        from setpiece.vision.detect import resolve_device
+
+        _PNL[key] = PnLCalib(root, device=resolve_device(device))
+    return _PNL[key]
+
+
 def clip_to_tracks(
     clip_path: str | Path,
     side: Side | None,
@@ -511,8 +587,11 @@ def clip_to_tracks(
     """Run the vision stage on a corner clip and return a validated tracks table.
 
     `calib`: a hand calibration file (`calib.manual`). None = use
-    `data/labels/{clip}.calib.json` if it exists, else the keypoint model; False = always use
-    the keypoint model.
+    `data/labels/{clip}.calib.json` if it exists; False = no hand calibration.
+
+    With `calibration.auto` in the config (default) and PnLCalib installed (`calib.auto`),
+    every camera shot without a hand anchor is calibrated automatically. The 32-keypoint
+    model is the last resort, used only when neither gives a homography.
     """
     cfg = config if isinstance(config, dict) else load_config(config)
     fps, _, _ = video_info(clip_path)
@@ -522,14 +601,31 @@ def clip_to_tracks(
         )
     Hs_in = None
     line_px = float("nan")
+    method = "keypoints"
     if calib is None:
-        auto = calib_path(clip_path, REPO_ROOT / LABELS_DIR)
-        calib = auto if auto.exists() else False
-    if calib is not False:
-        cc = calibrate_clip(clip_path, Path(calib))  # type: ignore[arg-type]
-        Hs_in = cc.H
-        if np.isfinite(cc.median_px).any():
-            line_px = float(np.nanmean(cc.median_px))
+        hand = calib_path(clip_path, REPO_ROOT / LABELS_DIR)
+        calib = hand if hand.exists() else False
+    model = None
+    ccfg = cfg.get("calibration", {})
+    if ccfg.get("auto", True):
+        from setpiece.calib.auto import PnLCalib
+
+        root = Path(ccfg.get("pnlcalib_dir", REPO_ROOT / "models" / "pnlcalib"))
+        if PnLCalib.available(root):
+            model = _pnlcalib(root, cfg["device"])
+        else:
+            warnings.warn(f"PnLCalib not installed under {root}; no automatic calibration")
+    if calib is not False or model is not None:
+        hand_calib = None if calib is False else Path(calib)  # type: ignore[arg-type]
+        cc = calibrate_clip(clip_path, hand_calib, model=model) if hand_calib or model else None
+        if cc is not None and any(H is not None for H in cc.H):
+            Hs_in = cc.H
+            method = "+".join(
+                m for m, on in (("manual", hand_calib is not None), ("auto", model is not None))
+                if on
+            )
+            if np.isfinite(cc.median_px).any():
+                line_px = float(np.nanmean(cc.median_px))
     detector, keypoints, ball = build_models(cfg, keypoints=Hs_in is None)
     df = frames_to_tracks(
         iter_frames(clip_path),
@@ -543,7 +639,7 @@ def clip_to_tracks(
         homographies_out,
         Hs_in,
     )
-    df.attrs["calibration"] = "manual" if Hs_in is not None else "keypoints"
+    df.attrs["calibration"] = method
     if Hs_in is not None:
         df.attrs["mean_reproj_px"] = line_px  # line-fit distance, px
     return df

@@ -36,6 +36,13 @@ tracker:
 keypoints:
   conf: 0.5                   # per-keypoint confidence to count as "good"
 
+calibration:
+  # Automatic camera calibration (calib.auto): PnLCalib cameras snapped to the painted lines,
+  # one seed per wide shot, followed through the shot. Hand clicks (data/labels/*.calib.json)
+  # win in their shot. The keypoint model above is used only if neither gives a homography.
+  auto: true
+  pnlcalib_dir: models/pnlcalib   # code + SV_kp + SV_lines; see models/README.md
+
 homography:
   min_keypoints: 4            # fewer good keypoints -> carry the last good homography forward
   ransac_threshold_m: 1.0     # RANSAC inlier threshold, pitch metres
@@ -53,6 +60,7 @@ kick:
   arc_radius_m: 3.0           # ball leaving this radius around the flag = kick
   confirm_frames: 3           # consecutive observations outside the radius to confirm
   default_s: 8.0              # fallback kick time (clip start + 8 s, matching cut_corner_clip)
+  search_s: 3.0               # only look for the kick within default_s +/- this (clips are cut around the indexed kick)
 
 team:
   # colour: HSV torso histograms -> KMeans(2). Default: on two public broadcast samples

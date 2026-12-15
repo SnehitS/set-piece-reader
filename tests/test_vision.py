@@ -25,6 +25,7 @@ from setpiece.schema import BALL_TRACK_ID, validate_tracks
 from setpiece.vision.detect import MissingWeightsError
 from setpiece.vision.pipeline import (
     build_models,
+    corner_shot,
     estimate_kick_frame,
     frames_to_tracks,
     load_config,
@@ -212,6 +213,18 @@ def test_estimate_kick_frame():
     assert estimate_kick_frame(np.full((5, 2), np.nan), (105.0, 0.0)) is None
 
 
+def test_estimate_kick_frame_ignores_sightings_outside_window():
+    # the kick happens during a camera cut (ball never seen at the flag around frame 200);
+    # a false ball by the flag at frames 300+ must not become the kick
+    xy = np.full((350, 2), np.nan)
+    xy[210:230] = [95.0, 30.0]  # in the air / in the box after the kick
+    xy[300:303] = [104.5, 0.5]  # false detection near the flag ...
+    xy[303:310] = [90.0, 20.0]  # ... then elsewhere
+    assert estimate_kick_frame(xy, (105.0, 0.0)) == 303
+    assert estimate_kick_frame(xy, (105.0, 0.0), window=(125, 275)) is None
+
+
+
 # ---------- ingest ----------
 
 
@@ -375,3 +388,13 @@ def test_infer_helpers():
     assert infer_side(ball, np.empty((0, 2))) == "L"
     players = np.array([[104.5, 1.0], [95, 34]])
     assert infer_side(np.empty((0, 2)), players) == "R"
+
+
+def test_corner_shot_keeps_the_kick_shot_or_the_one_right_after_a_cut():
+    # shots: 0 = earlier play (wide), 1 = close-up at the moment of the kick, 2 = the corner
+    shots = np.array([0] * 10 + [1] * 5 + [2] * 10)
+    mask = np.array([True] * 10 + [False] * 5 + [True] * 10)
+    assert corner_shot(shots, mask, 20, 25) == (20, 2)  # kick visible
+    assert corner_shot(shots, mask, 12, 25) == (16, 2)  # hidden by the cut: 2nd frame of shot 2
+    assert corner_shot(shots, mask, 12, 2) == (12, None)  # wide shot starts too late
+    assert corner_shot(shots, mask, 5, 25) == (5, 0)
