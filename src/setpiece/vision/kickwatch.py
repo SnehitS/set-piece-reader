@@ -5,24 +5,23 @@ hidden by the taker, and in winter a yellow ball the public models rarely saw. B
 the arc is the one thing near the flag that stands still for seconds and then is gone for good.
 
 Every wide frame is warped to a small top-down patch of the pitch around the flag (the frame's
-image -> pitch homography makes the patch independent of camera pans and zooms). Then:
+image -> pitch homography makes the patch independent of camera pans and zooms). Then, for
+every frame k of a camera shot:
 
-1. template = per-pixel median of the first frames of the search window (ball still there),
-2. a pixel "matches" in a frame if it is within `match_tol` of its template value,
-3. ball pixels = pixels that match early but rarely match late in the window (the ball, and
-   anything the kick changes for good),
-4. presence(t) = share of ball pixels that match in frame t, about 1 before the kick and
-   about 0 after, with dips where the taker's run-up covers the ball,
-5. kick = the frame where a single step from "present" to "gone" fits presence(t) best,
-6. if the ball is seen again at its pre-kick level within `reseen_frames` of that step, the
-   step was the taker standing over it: the kick moves to just after the last such frame,
-7. after a kick the spot shows the pitch again: at least `min_back` of the ball pixels must
-   look like the patch's typical (grass) colour late in the window. A player who walks into
-   the flag area and stays also "changes for good", but leaves no grass behind.
+1. template = per-pixel median of the `pre_frames` before k,
+2. count the pixels that match the template before k, hardly ever in the `post_frames` after
+   it, and show grass then: pixels of something that vanishes *at once* at k and leaves the
+   pitch visible. The flag pole's streak (it swings as the camera pans) fades pixel by
+   pixel, and somebody arriving at the flag leaves no grass,
+3. kick = the earliest peak of that count that is at least `peak_frac` of the highest one
+   (later peaks are the taker walking off or the camera panning away). When the corners
+   index gives an expected kick time, the counts are first weighted toward it,
+4. if the same pixels match again within `reseen_frames`, the taker was standing over the
+   ball: the kick moves to just after the last such frame.
 
-Brief occlusions barely move the step fit, which is what makes this robust to the run-up.
-If the window has no clear step (the shot starts after the kick, the flag is off screen, ...)
-the result is None and the pipeline falls back to the ball track.
+Only frames around k are used, so the result does not depend on how much footage follows the
+kick. No clear peak (shot starts after the kick, flag off screen, ...) gives None and the
+pipeline falls back to the ball track.
 """
 
 from __future__ import annotations
@@ -35,19 +34,22 @@ import numpy as np
 KICKWATCH_DEFAULTS = {
     "radius_m": 2.0,  # patch half-size around the flag
     "res_m": 0.05,  # metres per patch pixel
-    "spot_m": 1.0,  # only pixels this close to the flag can be ball pixels (ball sits in the 1 m arc)
+    "spot_m": 1.0,  # only pixels this close to the flag can be ball pixels (1 m arc)
     "match_tol": 40.0,  # RGB distance for "same as the template"
-    "template_frames": 12,  # first frames of the window used as the template
-    "late_frames": 12,  # last frames of the window used to find changed pixels
-    "late_match_max": 0.25,  # ball pixel: matches in at most this share of the late frames
-    "min_ball_px": 60,  # the ball streak covers 120-330 px on real corners; flicker covers ~25
+    "pre_frames": 10,  # frames before k: template, and where ball pixels must match
+    "post_frames": 15,  # frames after k, where they must not
+    "min_pre": 5,  # frames needed before / after k
+    "min_post": 8,
+    "pre_match": 0.7,  # ball pixel: matches in at least this share of the frames before k
+    "post_match": 0.2,  # ... and at most this share of the frames after k
+    "min_ball_px": 60,  # 80-145 px on the real corners so far
+    "peak_frac": 0.6,  # the earliest peak at least this share of the highest one is the kick
+    "prior_frames": 100.0,  # with an expected kick frame: peaks are weighted by a Gaussian this wide
+    "peak_frames": 8,  # frames over which one peak is spread
     "min_valid": 0.8,  # share of the spot that must be inside the image
-    "min_step": 0.4,  # presence must drop by at least this much at the kick
-    "min_side": 5,  # frames needed on each side of the kick
-    "reseen_frames": 12,  # ball seen again at full presence this soon after the step: it was hidden
-    "reseen_drop": 0.15,  # "full presence" = within this of the pre-kick level
-    "bg_tol": 80.0,  # RGB distance to the patch's typical colour that counts as background
-    "min_back": 0.3,  # share of ball pixels that must look like background after the kick
+    "reseen_frames": 12,  # ball seen again this soon after k: it was only hidden
+    "reseen": 0.85,  # share of ball pixels that must match again to count as seen
+    "bg_tol": 80.0,  # RGB distance to the patch's typical colour that counts as grass
 }
 
 
@@ -91,85 +93,82 @@ def flag_patch(
 @dataclass
 class KickWatch:
     frame: int | None
-    step: float = 0.0  # drop in presence at the kick
+    step: float = 0.0  # drop in the share of matching ball pixels at the kick
     n_ball_px: int = 0
-    back: float = 0.0  # share of ball pixels that look like background after the kick
-    presence: dict[int, float] | None = None
-    ball: np.ndarray | None = None  # patch mask of the ball pixels
 
 
 def kick_from_patches(
     patches: dict[int, tuple[np.ndarray, np.ndarray]],
     window: tuple[int, int] | None = None,
     params: dict | None = None,
+    expect: int | None = None,
 ) -> KickWatch:
-    """Kick frame from top-down flag patches {frame: (patch, valid)} (see module doc)."""
+    """Kick frame from the top-down flag patches {frame: (patch, valid)} of ONE camera shot
+    (see module doc). `window` limits where the kick may be, not which frames are compared.
+    `expect` = the kick frame according to the corners index (good to ~2.5 s): peaks near it
+    are preferred over later events such as the camera panning away."""
     th = {**KICKWATCH_DEFAULTS, **(params or {})}
-    frames = sorted(f for f in patches if window is None or window[0] <= f <= window[1])
-    if not frames:
+    if not patches:
         return KickWatch(None)
-    n = patches[frames[0]][0].shape[0]
+    n = next(iter(patches.values()))[0].shape[0]
     c = (n - 1) / 2
     yy, xx = np.mgrid[:n, :n]
     spot = np.hypot(yy - c, xx - c) * th["res_m"] <= th["spot_m"]
-    frames = [f for f in frames if patches[f][1][spot].mean() >= th["min_valid"]]
-    nt, nl = int(th["template_frames"]), int(th["late_frames"])
-    if len(frames) < nt + nl:
+    frames = [f for f in sorted(patches) if patches[f][1][spot].mean() >= th["min_valid"]]
+    n_pre, n_post = int(th["pre_frames"]), int(th["post_frames"])
+    lo_k, hi_k = int(th["min_pre"]), len(frames) - int(th["min_post"])
+    if hi_k < lo_k:
         return KickWatch(None)
+    X = np.stack([patches[f][0] for f in frames]).astype(np.float32)  # (T, n, n, 3)
+    V = np.stack([patches[f][1] for f in frames])[:, spot]  # (T, spot pixels)
+    S = X[:, spot]  # (T, spot pixels, 3)
 
-    P = np.stack([patches[f][0] for f in frames]).astype(np.float32)  # (T, n, n, 3)
-    V = np.stack([patches[f][1] for f in frames]) & spot  # (T, n, n)
-    template = np.median(P[:nt], axis=0)
-    match = (np.linalg.norm(P - template, axis=3) <= th["match_tol"]) & V
-    early = match[:nt].sum(0) / np.maximum(V[:nt].sum(0), 1)
-    late_v = V[-nl:].sum(0)
-    late = match[-nl:].sum(0) / np.maximum(late_v, 1)
-    ball = spot & (early >= 0.75) & (late <= th["late_match_max"]) & (late_v >= nl // 2)
+    # typical colour of the pitch around the flag (grass) over the whole shot
+    bg = np.median(X[:, ~spot][np.stack([patches[f][1] for f in frames])[:, ~spot]], axis=0)
+
+    def ball_at(k: int) -> tuple[np.ndarray, np.ndarray, float]:
+        pre, post = slice(max(0, k - n_pre), k), slice(k + 1, k + 1 + n_post)
+        tmpl = np.median(S[pre], axis=0)
+        before = (np.linalg.norm(S[pre] - tmpl, axis=2) <= th["match_tol"]).mean(0)
+        after = (np.linalg.norm(S[post] - tmpl, axis=2) <= th["match_tol"]).mean(0)
+        seen = V[pre].all(0) & V[post].all(0)
+        grass = np.linalg.norm(np.median(S[post], axis=0) - bg, axis=1) <= th["bg_tol"]
+        gone = (before >= th["pre_match"]) & (after <= th["post_match"])
+        ball = seen & gone & grass
+        return ball, tmpl, float((before - after)[ball].sum())
+
+    ks = [k for k in range(lo_k, hi_k + 1)
+          if k < len(frames) and (window is None or window[0] <= frames[k] <= window[1])]
+    if not ks:
+        return KickWatch(None)
+    hits = [ball_at(k) for k in ks]
+    count = np.array([h[0].sum() for h in hits])
+    sharp = np.array([h[2] for h in hits])  # neighbours of the kick tie on count, not on this
+    if count.max() < th["min_ball_px"]:
+        return KickWatch(None, n_ball_px=int(count.max()))
+    score = count.astype(float)
+    if expect is not None:
+        away = (np.array([frames[k] for k in ks]) - expect) / th["prior_frames"]
+        score *= np.exp(-0.5 * away**2)
+    score[count < th["min_ball_px"]] = 0.0
+    first = int(np.flatnonzero(score >= th["peak_frac"] * score.max())[0])
+    at = first + int(np.argmax(sharp[first : first + int(th["peak_frames"])]))
+    k = ks[at]
+    ball, tmpl, _ = hits[at]
     n_ball = int(ball.sum())
-    if n_ball < th["min_ball_px"]:
-        return KickWatch(None, n_ball_px=n_ball)
-
-    late_ok = V[-nl:]
-    bg = np.median(P[-nl:][late_ok], axis=0)  # typical late colour of the patch (grass)
-    late_col = np.median(P[-nl:][:, ball], axis=0)  # (n_ball, 3)
-    back = float((np.linalg.norm(late_col - bg, axis=1) <= th["bg_tol"]).mean())
-    if back < th["min_back"]:
-        return KickWatch(None, n_ball_px=n_ball, back=back)
-
-    vis = V[:, ball]
-    pres = np.where(
-        vis.sum(1) > 0, (match[:, ball] & vis).sum(1) / np.maximum(vis.sum(1), 1), np.nan
-    )
-    ok = np.isfinite(pres)
-    fr = np.asarray(frames)[ok]
-    pr = pres[ok]
-    m = int(th["min_side"])
-    if len(pr) < 2 * m:
-        return KickWatch(None, n_ball_px=n_ball)
-    # best single step: presence high before k, low from k on (least squares on a step)
-    cs, cs2 = np.cumsum(pr), np.cumsum(pr**2)
-    tot, tot2, N = cs[-1], cs2[-1], len(pr)
-    best, best_k, best_step = np.inf, None, 0.0
-    for k in range(m, N - m + 1):
-        a_n, b_n = k, N - k
-        a_s, b_s = cs[k - 1], tot - cs[k - 1]
-        sse = (cs2[k - 1] - a_s**2 / a_n) + ((tot2 - cs2[k - 1]) - b_s**2 / b_n)
-        step = a_s / a_n - b_s / b_n
-        if step > 0 and sse < best:
-            best, best_k, best_step = sse, k, step
-    presence = {int(f): float(p) for f, p in zip(fr, pr)}
-    if best_k is None or best_step < th["min_step"]:
-        return KickWatch(None, best_step, n_ball, back, presence, ball)
-    high = pr[:best_k].mean() - th["reseen_drop"]
-    k = best_k
-    for j in range(best_k, len(pr)):
-        if fr[j] - fr[best_k] > th["reseen_frames"]:
+    share = (np.linalg.norm(S[:, ball] - tmpl[ball], axis=2) <= th["match_tol"]).mean(1)
+    for i in range(k, len(frames)):  # hidden by the taker, then seen again: not kicked yet
+        if frames[i] - frames[ks[at]] > th["reseen_frames"]:
             break
-        if pr[j] >= high:
-            k = j + 1
-    if k >= len(pr):
-        return KickWatch(None, best_step, n_ball, back, presence, ball)
-    return KickWatch(int(fr[k]), float(best_step), n_ball, back, presence, ball)
+        if share[i] >= th["reseen"]:
+            k = i + 1
+    if k >= len(frames):
+        return KickWatch(None, n_ball_px=n_ball)
+    post = slice(k + 1, k + 1 + n_post)
+    if len(S[post]) == 0:
+        return KickWatch(None, n_ball_px=n_ball)
+    step = float(share[max(0, k - n_pre) : k].mean() - share[post].mean())
+    return KickWatch(int(frames[k]), step, n_ball)
 
 
 def kick_by_shot(
@@ -177,15 +176,16 @@ def kick_by_shot(
     shots,
     window: tuple[int, int] | None = None,
     params: dict | None = None,
+    expect: int | None = None,
 ) -> KickWatch:
     """`kick_from_patches` on each camera shot separately (`shots[frame]` = shot id); the
-    shot with the clearest step wins. Highlights cut between moments of the match, so a
+    shot with the most vanishing pixels wins. Highlights cut between moments of the match, so a
     template taken from another shot would mean nothing."""
     best = KickWatch(None)
     for sh in sorted({int(shots[f]) for f in patches}):
         kw = kick_from_patches(
-            {f: p for f, p in patches.items() if int(shots[f]) == sh}, window, params
+            {f: p for f, p in patches.items() if int(shots[f]) == sh}, window, params, expect
         )
-        if kw.frame is not None and (best.frame is None or kw.step > best.step):
+        if kw.frame is not None and (best.frame is None or kw.n_ball_px > best.n_ball_px):
             best = kw
     return best

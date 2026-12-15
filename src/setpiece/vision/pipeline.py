@@ -455,7 +455,9 @@ def frames_to_tracks(
         # the ball standing still at the flag, then gone (vision.kickwatch)
         fb = flag if attacking_right else (PITCH_LENGTH - flag[0], PITCH_WIDTH - flag[1])
         pts = {f: p for f, p in flag_patches[fb].items() if mask[f]}
-        best = kick_by_shot(pts, shots, (expect - win, expect + win) if expect < n else None)
+        near = expect < n  # clip cut around the indexed kick
+        best = kick_by_shot(pts, shots, (expect - win, expect + win) if near else None,
+                            expect=expect if near else None)
         if best.frame is not None:
             kick_frame, kick_source = best.frame, "flag"
     if kick_frame is None:

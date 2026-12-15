@@ -54,7 +54,8 @@ PEN_BOX_DEPTH, PEN_BOX_HALF_WIDTH = 16.5, 20.16
 MIN_IN_BOX = 10  # corners on the Wolves package: 12-16 in the box; open play: 0-8
 SAMPLE_FPS = 5.0
 # flag-watch settings for 5 fps samples (the defaults are for 25 fps)
-SPARSE_WATCH = {"template_frames": 3, "late_frames": 3, "min_side": 2, "reseen_frames": 3}
+SPARSE_WATCH = {"pre_frames": 3, "post_frames": 4, "min_pre": 2, "min_post": 3,
+                "peak_frames": 2, "reseen_frames": 2}
 
 
 def flag_side(flag_xy: tuple[float, float]) -> tuple[Side, bool]:
