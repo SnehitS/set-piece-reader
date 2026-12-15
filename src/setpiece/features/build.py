@@ -73,4 +73,9 @@ def build_corner_record(
         setup.taker_track_id = taker_id
         rec.setup = setup
         rec.defence = defence_scheme(setup, taker_id)
+    # vision-stage quality, when the tracks carry it (pipeline attrs)
+    for key in ("wide_frames", "mean_reproj_px"):
+        v = tracks.attrs.get(key)
+        if v is not None and pd.notna(v):
+            setattr(rec.quality, key, round(float(v), 3))
     return rec

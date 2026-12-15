@@ -88,8 +88,12 @@ def process_corner(row: pd.Series, root: Path = Path("."), force: bool = False,
             res.steps.append("tracks")
         df = pd.read_parquet(tracks_p)
         a = df.attrs
-        if a.get("wide_frames", 1.0) < 0.5:
-            res.notes.append(f"only {a['wide_frames']:.0%} wide frames")
+        # tracks cover only the corner's own camera shot; flag shots too short to read
+        usable_s = a.get("wide_frames", 1.0) * a.get("n_frames", 0) / 25.0
+        if "n_frames" in a and usable_s < 3.0:
+            res.notes.append(f"only {usable_s:.1f}s of usable wide shot")
+        if a.get("calibration") == "keypoints":
+            res.notes.append("keypoint-model calibration only: check the overlay, or click-calibrate")
         if a.get("mean_reproj_px", 0) > 8:
             res.notes.append(f"high reprojection error {a['mean_reproj_px']:.1f}px")
 
