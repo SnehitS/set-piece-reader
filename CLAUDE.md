@@ -70,7 +70,8 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 - **Input:** match video the user has the right to use (own recordings or licensed footage). **Never commit video to git.**
 - **Finding the corners:**
   1. Manual timestamps CSV to start with: `data/meta/corners_index.csv` (columns: match_id, corner_no, half, video_time, video_file, side, taker, taker_foot, minute, notes). See `data/meta/corners_index.example.csv`; validate with `python -m setpiece.cli check-index <path>` (rejects non-Arteta matches).
-  2. Later: event data (StatsBomb, Opta-style feeds or public match reports) for corner timestamps, or the SoccerNet action-spotting model, which has a `Corner` class.
+  2. **Automatic (`ingest/find_corners.py`):** ESPN corner minutes → video intervals via the scoreboard clock (`ingest/clock.py`, OCR) → kick candidates from the flag watch at 5 fps → keep those with a crowd in the box and at the goal (≥ 10 in the box, ≥ 5 within 8 m of the goal line: excludes open play and free kicks) → match corners to kicks in order of play. Writes time, side and score to the index. Feed minutes are when a corner is *awarded*; the kick can be over a minute later. Broadcasts may keep the live clock on during replays.
+  3. Later, if needed: the SoccerNet action-spotting model, which has a `Corner` class.
 - **Clip window:** from about 8 s before the kick (setup) to about 6 s after (delivery and first contact). Store as `data/clips/{match_id}_{corner_no}.mp4`.
 - **Shot filtering:** broadcasts cut to close-ups of the taker and to replays. Keep only the **main wide camera** frames. Use a simple shot-boundary detector (frame-difference histogram, or PySceneDetect), then a classifier for wide versus close-up (enough visible pitch keypoints counts as wide).
 
@@ -78,6 +79,9 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 - **Detector:** Ultralytics YOLO (v8/v11), fine-tuned on Roboflow's soccer dataset. Classes: `player`, `goalkeeper`, `referee`, `ball`.
 - **Ball:** the hardest object (small, blurred, occluded in the box). Use a separate high-resolution ball model with SAHI-style tiled inference, plus trajectory interpolation. Ball tracking matters most for **delivery type and landing zone**.
 - **Tracker:** ByteTrack or BoT-SORT via `supervision`. The box is crowded, so expect ID switches. Use re-ID embeddings and short-gap interpolation.
+- **Kick frame (`vision/kickwatch.py`, "flag watch"):** the ball model misses the ball at the flag (small, beside the pole, yellow winter ball), so the kick is read from the pitch itself: top-down patch around the flag per frame, kick = the frame where the most pixels vanish together and leave grass, with peaks near the index time preferred. Runs per camera shot. The ball track is the fallback; `attrs["kick_source"]` says which was used.
+- **Still false balls** (spare balls, the penalty spot) are dropped everywhere except at the flags. Swing and first contact are only read where the ball was really seen (not interpolated), otherwise left empty.
+- **Fragments** of one player (ID switches) are joined after team assignment (`vision/track.stitch_tracks`).
 - **Output:** `tracks.parquet` with columns frame, track_id, class, bbox, conf.
 
 ### Stage 3: Pitch calibration (image → pitch metres)
@@ -89,7 +93,7 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 - **Click-to-calibrate (`calib/manual.py`, `calib/lines.py`, `calib/click.py`)**: the Roboflow keypoint model fails on the high Premier League corner camera. Now only a fallback for shots PnLCalib cannot calibrate (hand anchors win in their shot): 4+ named landmarks clicked on one frame (`data/labels/{clip}.calib.json`) → homography snapped to the painted lines (robust fit to the line centrelines) → camera followed through the shot with optical flow + per-frame line refinement → other wide shots of the clip picked up automatically by snapping the nearest calibration onto their lines (accepted only if ≥ 80% of line samples agree). The pipeline uses the calibration file whenever it exists.
 
 ### Stage 4: Team, identity and roles
-- **Team:** shirt-colour (HSV histogram) KMeans (k=2) is the default; SigLIP crop embeddings → UMAP → KMeans is available (`team.method: siglip` in `configs/vision.yaml`). On the sample clips colour was as good or better and cheaper. Re-compare on Arsenal clips. GKs and referees are separated by detector class.
+- **Team:** shirt-colour (HSV histogram) KMeans (k=2) is the default; SigLIP crop embeddings → UMAP → KMeans is available (`team.method: siglip` in `configs/vision.yaml`). On the sample clips colour was as good or better and cheaper. Re-compare on Arsenal clips. GKs and referees are separated by detector class; a GK the detector calls a player is found by his kit (`team.find_goalkeepers`: the player in the goal mouth whose shirt is mostly in colours neither team wears).
 - **Attacking team:** whichever team has a player at the corner arc at kick time.
 - **Jersey number:** hard from broadcast (backs turned, small, blurred). Plan:
   1. v0: **semi-manual tagging tool.** Click a track and assign a player from the match lineup. About 2 min per corner, and it gives labelled data.
@@ -294,6 +298,7 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 |---|---|
 | Install everything | `python -m uv sync --extra vision --extra ml --extra app --group dev` |
 | Tests | `py -m pytest -q` |
+| Find corners in a video | `py scripts/fetch_espn_corners.py <ESPN event id>` then `py -m setpiece.ingest.find_corners data/raw/X.mp4 --match-id ID --write` (fills the index) |
 | Check the corners index | `py -m setpiece.cli check-index data/meta/corners_index.csv` |
 | Cut a corner clip | `setpiece.ingest.clips.cut_corner_clip(video, t_seconds, out)` |
 | Everything for new corners | `py -m setpiece.batch` (index → clips → tracks → overlay stills → drafts in `data/corners_auto/`). See `docs/DATA_COLLECTION.md` |
@@ -359,4 +364,10 @@ Real and synthetic corners never mix: every record has `source`, and loaders ref
   - The only other 1080p footage is this one NBC package; the other six raw videos are 360p (unusable).
   - Drafts still need the labeller: the GK is missed in all three (crowded goal), the 37' draft has ID switches (16 "defenders"), and the swing read (OUTSWING for Rice's right foot from the left at 33') contradicts the expected inswinger. These are reading-engine thresholds, still tuned only on synthetic corners.
   - **Next:** 720p+ footage of more matches (the main blocker); label the 3 drafts in the labeller; start retuning the reading thresholds on real tracks (GK detection in the crowd, swing sign).
-
+- **2026-12-15: hands-off from video to draft** (video + ESPN event id → corners found → clips → tracks → drafts). Only checked on the one Wolves video, which the thresholds were also tuned on: **not an independent validation**.
+  - Corner finder: finds the 33', 37' and 69' corners with the right side, and rejects open play, a free kick (Rice, 65') and the replay of the 69' corner. The other 5 ESPN corners are reported as not found (believed not shown in the highlights).
+  - Flag watch rewritten: kick within 0.1 s of the time read by eye on all 3 corners, from both the hand-made and the automatic index (6 clips).
+  - Goalkeeper found by kit: in the setup of 4 of those 6 clips (missed in `_04` and `_23`, where he was not detected near the kick). At 33' his track jumps to a defender just after the kick, and an attacker is labelled goalkeeper for 2 frames later on.
+  - Delivery is UNKNOWN on all 3: the ball is hardly ever detected in flight, and the reader now says so rather than guessing from false balls. Zone and first contact are therefore unreliable (the two clips of the same corner disagree at 33' and 69').
+  - Setup counts are still off (6–12 defenders): players missed in the crowd, some on the wrong team, the taker often missed against the boards.
+  - **Next:** ball in flight; people in the crowded goal (tiled / higher-resolution detection); taker and player identity (jersey OCR); looking up the ESPN event id. A second 1080p match is needed to validate any of this.
