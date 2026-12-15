@@ -118,3 +118,58 @@ def interpolate_tracks(
     out = pd.concat(parts, ignore_index=True).sort_values([frame_col, id_col], kind="stable")
     out[frame_col] = out[frame_col].astype(int)
     return out.reset_index(drop=True)
+
+
+def stitch_tracks(
+    df: pd.DataFrame,
+    fps: float = 25.0,
+    max_gap_s: float = 1.0,
+    base_m: float = 1.0,
+    max_speed: float = 8.0,
+    keys: tuple[str, ...] = ("kind", "team"),
+    skip_kinds: tuple[str, ...] = ("ball",),
+) -> pd.DataFrame:
+    """Join track fragments of the same person (ID switches in a crowded box).
+
+    Track B continues track A if they share `keys` (kind and team), B starts after A ends
+    (gap at most `max_gap_s`) and B's first position is within `base_m + max_speed * gap` of
+    A's last one (pitch metres). The closest pairs, relative to that allowance, are joined
+    first; each track gets at most one predecessor and one successor, so the joined track
+    never has two rows in one frame. Returns `df` with the joined ids (the earliest id wins).
+    """
+    if df.empty:
+        return df
+    vis = df[~df["kind"].isin(skip_kinds)].dropna(subset=["x", "y"]).sort_values("frame")
+    info = {}
+    for tid, g in vis.groupby("track_id"):
+        info[tid] = {
+            "key": tuple(g[k].mode().iloc[0] for k in keys),
+            "start": int(g["frame"].iloc[0]),
+            "end": int(g["frame"].iloc[-1]),
+            "first": g[["x", "y"]].iloc[:3].median().to_numpy(float),
+            "last": g[["x", "y"]].iloc[-3:].median().to_numpy(float),
+        }
+    max_gap = max_gap_s * fps
+    pairs = []
+    for a, A in info.items():
+        for b, B in info.items():
+            gap = B["start"] - A["end"]
+            if a == b or A["key"] != B["key"] or not (0 < gap <= max_gap):
+                continue
+            allow = base_m + max_speed * gap / fps
+            d = float(np.hypot(*(B["first"] - A["last"])))
+            if d <= allow:
+                pairs.append((d / allow, a, b))
+    nxt, prv = {}, {}
+    for _, a, b in sorted(pairs):
+        if a not in nxt and b not in prv:
+            nxt[a], prv[b] = b, a
+    root = {}
+    for tid in info:
+        r = tid
+        while r in prv:
+            r = prv[r]
+        root[tid] = r
+    out = df.copy()
+    out["track_id"] = out["track_id"].map(lambda t: root.get(t, t))
+    return out

@@ -422,3 +422,25 @@ def test_find_goalkeeper_is_the_odd_kit_in_the_goal_mouth():
     feats[99] = teal + rng.normal(0, 0.05, 3)  # keeper in the defenders' colour: no outlier
     assert find_goalkeeper(feats, cluster, pos) is None
 
+
+def test_stitch_tracks_joins_fragments_of_one_player_only():
+    from setpiece.vision.track import stitch_tracks
+
+    rows = []
+
+    def add(tid, frames, x0, y0, vx=0.0, team="att", kind="player"):
+        for f in frames:
+            rows.append(dict(frame=f, track_id=tid, kind=kind, team=team,
+                             x=x0 + vx * f / 25, y=y0))
+
+    add(1, range(0, 20), 95.0, 30.0, vx=2.0)  # running attacker, lost in the crowd ...
+    add(2, range(30, 60), 95.0 + 2.0 * 30 / 25 + 0.3, 30.0, vx=2.0)  # ... found again as id 2
+    add(3, range(0, 60), 99.0, 34.0, team="def")  # defender standing nearby the whole time
+    add(4, range(25, 60), 95.0 + 2.0 * 25 / 25, 30.4, team="def")  # defender appears there
+    add(5, range(40, 60), 80.0, 20.0)  # attacker far away: a different player
+    add(6, range(0, 60), 104.0, 0.5, kind="ball", team="ball")
+    out = stitch_tracks(pd.DataFrame(rows))
+    ids = out.groupby("track_id")["frame"].agg(["min", "max", "size"])
+    assert set(ids.index) == {1, 3, 4, 5, 6}
+    assert (ids.loc[1, "min"], ids.loc[1, "max"]) == (0, 59)
+    assert not out.duplicated(["frame", "track_id"]).any()

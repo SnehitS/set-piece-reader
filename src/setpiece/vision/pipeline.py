@@ -57,7 +57,7 @@ from setpiece.vision.team import (
     make_team_classifier,
     vote_per_track,
 )
-from setpiece.vision.track import PlayerTracker, interpolate_tracks
+from setpiece.vision.track import PlayerTracker, interpolate_tracks, stitch_tracks
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "vision.yaml"
@@ -84,6 +84,8 @@ DEFAULTS: dict[str, Any] = {
         "minimum_matching_threshold": 0.8,
         "max_interp_gap": 10,
     },
+    # join fragments of one player (ID switches in the box), same kind and team only
+    "stitch": {"max_gap_s": 1.0, "base_m": 1.0, "max_speed": 8.0},
     "keypoints": {"conf": 0.5},
     # automatic calibration (calib.auto, PnLCalib); the keypoint model is only a fallback
     "calibration": {"auto": True, "pnlcalib_dir": "models/pnlcalib"},
@@ -505,6 +507,8 @@ def frames_to_tracks(
             "conf": df["conf"].astype(float),
         }
     )
+    if cfg.get("stitch"):
+        out = stitch_tracks(out, fps, **cfg["stitch"])
     out = interpolate_tracks(out, max_gap=max_gap)
     out = out[mask[out["frame"].to_numpy(dtype=int)]]
     out["track_id"] = out["track_id"].astype(int)

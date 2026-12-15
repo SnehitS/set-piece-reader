@@ -33,6 +33,11 @@ tracker:
   minimum_matching_threshold: 0.8
   max_interp_gap: 10          # frames; linear interpolation of short track gaps
 
+stitch:                       # join fragments of one player (ID switches in the crowded box)
+  max_gap_s: 1.0              # B starts at most this long after A ends
+  base_m: 1.0                 # and within base_m + max_speed * gap of where A was last seen
+  max_speed: 8.0              # m/s; same kind and team only
+
 keypoints:
   conf: 0.5                   # per-keypoint confidence to count as "good"
 
