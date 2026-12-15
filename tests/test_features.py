@@ -186,6 +186,14 @@ def test_swing_needs_the_ball_seen_in_flight():
     assert res.contact is not None  # the ball was still seen at the contact
 
 
+def test_spare_ball_before_the_kick_does_not_make_a_corner_short():
+    df, truth = make_corner("gk_crowd_far_post", side="L", taker_foot="R", noise=0.0, seed=2)
+    df = df.copy()
+    spare = (df["kind"] == "ball") & (df["t"] < 0)
+    df.loc[spare, ["x", "y"]] = [101.0, 33.0]  # a false ball in the box before the kick
+    assert analyse_delivery(df, taker_id=1).delivery != "SHORT"
+
+
 def test_contact_needs_the_ball_seen_near_it():
     df, truth = make_corner("gk_crowd_far_post", side="L", taker_foot="R", noise=0.0, seed=2)
     res = analyse_delivery(_bridged(df, 0.05, truth["contact_t"] + 1.0), taker_id=1)

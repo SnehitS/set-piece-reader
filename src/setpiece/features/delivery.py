@@ -56,6 +56,7 @@ DELIVERY_THRESHOLDS = {
     "driven_speed": 24.0,  # m/s average over the flight
     "no_contact_t": 2.0,  # flight used for swing when no contact is found
     # trust the ball only where it was actually seen (not bridged by interpolation):
+    "flag_radius": 3.0,  # the ball before the kick must be this close to the flag
     "contact_seen_frames": 3,  # a real ball sighting this close to the contact frame
     "min_flight_seen": 0.5,  # share of the flight frames with a real sighting, for the swing
 }
@@ -305,7 +306,9 @@ def analyse_delivery(tracks: pd.DataFrame, taker_id: int | None = None) -> Deliv
     if frame is not None and not (np.abs(seen - frame) <= th["contact_seen_frames"]).any():
         frame, contact = None, None
     path = ball_path(tracks)
+    # a corner is struck from the arc: a "ball" seen elsewhere before the kick is another one
     pre = path[path["t"] < 0].dropna()
+    pre = pre[np.hypot(pre["x"] - CANONICAL_FLAG[0], pre["y"] - CANONICAL_FLAG[1]) <= th["flag_radius"]]
     p0 = (
         np.array([pre["x"].iloc[-5:].median(), pre["y"].iloc[-5:].median()])
         if len(pre)
