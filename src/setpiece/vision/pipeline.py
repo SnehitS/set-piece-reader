@@ -105,7 +105,7 @@ DEFAULTS: dict[str, Any] = {
         "arc_radius_m": 3.0,
         "confirm_frames": 3,
         "default_s": 8.0,
-        "search_s": 3.0,
+        "search_s": 4.0,
         "single_shot": True,
         "max_hidden_s": 1.0,
         "flag_watch": True,
