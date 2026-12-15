@@ -227,15 +227,21 @@ def select_ball(
     cands: list[tuple[int, float, float, float]],
     Hs: list,
     fps: float = 25.0,
-    off_pitch_m: float = 0.75,
     static_m: float = 0.75,
     window_s: float = 1.0,
-    static_frac: float = 0.6,
+    min_seen: int = 5,
+    min_span: float = 0.6,
+    flag_m: float = 2.5,
 ) -> list[tuple[int, float, float, float]]:
     """One ball per frame from all ball candidates (frame, u, v, conf), most confident first,
-    after dropping spare balls: candidates that stand still on the ground OUTSIDE the pitch
-    lines (ball boys' balls behind the goal or by the boards). A still ball inside the pitch
-    (the match ball at the corner arc) and any moving ball (in play, in the air) are kept.
+    after dropping things that stand still where a match ball never does.
+
+    During a corner the match ball is still only at the corner arc. Anything else seen again
+    and again at the same pitch spot across `window_s` (at least `min_seen` sightings within
+    `static_m`, spanning `min_span` of the window) is a spare ball (behind the goal, by the
+    boards) or a marking the detector mistakes for a ball (the penalty spot). Those are
+    dropped unless they are within `flag_m` of a corner flag. Moving balls (in play, in the
+    air) are kept.
     """
     if not cands:
         return []
@@ -246,18 +252,19 @@ def select_ball(
         H = Hs[f] if 0 <= f < len(Hs) else None
         if H is not None:
             xy[k] = project_points(H, arr[k, 1:3])[0]
-    with np.errstate(invalid="ignore"):
-        off = (
-            (xy[:, 0] < -off_pitch_m) | (xy[:, 0] > PITCH_LENGTH + off_pitch_m)
-            | (xy[:, 1] < -off_pitch_m) | (xy[:, 1] > PITCH_WIDTH + off_pitch_m)
-        )
+    flags = np.array([(0, 0), (0, PITCH_WIDTH), (PITCH_LENGTH, 0), (PITCH_LENGTH, PITCH_WIDTH)])
     half = max(1, round(window_s * fps / 2))
     drop = np.zeros(len(arr), dtype=bool)
-    for k in np.flatnonzero(off):
+    for k in np.flatnonzero(np.isfinite(xy).all(axis=1)):
+        if np.hypot(*(flags - xy[k]).T).min() <= flag_m:
+            continue
         near_f = np.abs(frames - frames[k]) <= half
-        same = near_f & (np.hypot(*(xy - xy[k]).T) <= static_m)
-        n_frames = len(np.unique(frames[near_f]))
-        if n_frames and len(np.unique(frames[same])) >= static_frac * n_frames:
+        with np.errstate(invalid="ignore"):
+            same = near_f & (np.hypot(*(xy - xy[k]).T) <= static_m)
+        seen = np.unique(frames[same])
+        # the window, clipped to the frames that have candidates (clip start / end)
+        span = min(frames[k] + half, frames.max()) - max(frames[k] - half, frames.min())
+        if len(seen) >= min_seen and seen[-1] - seen[0] >= min_span * span:
             drop[k] = True
     out = []
     keep = ~drop

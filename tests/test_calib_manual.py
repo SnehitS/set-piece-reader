@@ -130,6 +130,22 @@ def test_select_ball_drops_still_spare_ball_off_pitch():
     assert {f for f, *_ in only_air} == set(range(21, 30))
 
 
+def test_select_ball_drops_still_false_balls_on_the_pitch_but_not_at_the_flag():
+    Hs = [np.eye(3)] * 40
+    cands = []
+    for f in range(40):
+        if f % 2 == 0:
+            cands.append((f, 94.0, 34.0, 0.8))  # penalty spot seen as a ball, every other frame
+        if f < 20:
+            cands.append((f, 104.6, 0.6, 0.3))  # match ball waiting at the arc
+        else:
+            cands.append((f, 104.6 - 0.9 * (f - 20), 0.6 + 1.6 * (f - 20), 0.3))  # in flight
+    picked = {f: (u, v) for f, u, v, _ in select_ball(cands, Hs)}
+    assert set(picked) == set(range(40))
+    assert all(v != (94.0, 34.0) for v in picked.values())
+    assert picked[10] == (104.6, 0.6)
+
+
 def test_transfer_covers_another_wide_shot_but_not_a_close_up():
     T = np.array([[1, 0, 15.0], [0, 1, -6.0], [0, 0, 1]])  # same camera, panned between shots
     shot_a = [render()] * 6
