@@ -60,6 +60,7 @@ def process_corner(row: pd.Series, root: Path = Path("."), force: bool = False,
         load_homographies,
         save_homographies,
     )
+    from setpiece.calib.manual import LABELS_DIR, calib_path
 
     cid = row["corner_id"]
     res = CornerResult(cid)
@@ -72,9 +73,15 @@ def process_corner(row: pd.Series, root: Path = Path("."), force: bool = False,
             cut_corner_clip(root / RAW_DIR / row["video_file"], float(row["video_time_s"]), clip)
             res.steps.append("clip")
 
-        if force or not tracks_p.exists():
+        hand = calib_path(clip, root / LABELS_DIR)
+        recalibrated = (
+            hand.exists() and tracks_p.exists() and hand.stat().st_mtime > tracks_p.stat().st_mtime
+        )
+        if force or not tracks_p.exists() or recalibrated:
             Hs: list = []
-            df = clip_to_tracks(clip, row["side"], None, None, config, Hs)
+            df = clip_to_tracks(
+                clip, row["side"], None, None, config, Hs, hand if hand.exists() else False
+            )
             tracks_p.parent.mkdir(parents=True, exist_ok=True)
             df.to_parquet(tracks_p, index=False)
             save_homographies(homography_path(tracks_p), Hs)

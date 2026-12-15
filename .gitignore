@@ -31,3 +31,4 @@ outputs/
 !data/labels/
 data/labels/*
 !data/labels/*.edits.json
+!data/labels/*.calib.json

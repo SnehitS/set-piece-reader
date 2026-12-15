@@ -35,8 +35,9 @@ from setpiece.calib.homography import (
     smooth_homographies,
 )
 from setpiece.calib.keypoints import KeypointModel, YoloPitchKeypoints
+from setpiece.calib.manual import LABELS_DIR, calib_path, calibrate_clip
 from setpiece.ingest.clips import iter_frames, video_info
-from setpiece.ingest.shots import ShotBoundaryDetector, is_wide, wide_mask
+from setpiece.ingest.shots import ShotBoundaryDetector, green_fraction, is_wide, wide_mask
 from setpiece.pitch import PITCH_LENGTH, PITCH_WIDTH, Side, normalise_direction, to_canonical
 from setpiece.schema import BALL_TRACK_ID, TRACK_COLUMNS, validate_tracks
 from setpiece.vision.detect import (
@@ -183,6 +184,51 @@ def infer_side(
     return "L" if dl < dr else "R"
 
 
+def select_ball(
+    cands: list[tuple[int, float, float, float]],
+    Hs: list,
+    fps: float = 25.0,
+    off_pitch_m: float = 0.75,
+    static_m: float = 0.75,
+    window_s: float = 1.0,
+    static_frac: float = 0.6,
+) -> list[tuple[int, float, float, float]]:
+    """One ball per frame from all ball candidates (frame, u, v, conf), most confident first,
+    after dropping spare balls: candidates that stand still on the ground OUTSIDE the pitch
+    lines (ball boys' balls behind the goal or by the boards). A still ball inside the pitch
+    (the match ball at the corner arc) and any moving ball (in play, in the air) are kept.
+    """
+    if not cands:
+        return []
+    arr = np.asarray(cands, dtype=float)
+    frames = arr[:, 0].astype(int)
+    xy = np.full((len(arr), 2), np.nan)
+    for k, f in enumerate(frames):
+        H = Hs[f] if 0 <= f < len(Hs) else None
+        if H is not None:
+            xy[k] = project_points(H, arr[k, 1:3])[0]
+    with np.errstate(invalid="ignore"):
+        off = (
+            (xy[:, 0] < -off_pitch_m) | (xy[:, 0] > PITCH_LENGTH + off_pitch_m)
+            | (xy[:, 1] < -off_pitch_m) | (xy[:, 1] > PITCH_WIDTH + off_pitch_m)
+        )
+    half = max(1, round(window_s * fps / 2))
+    drop = np.zeros(len(arr), dtype=bool)
+    for k in np.flatnonzero(off):
+        near_f = np.abs(frames - frames[k]) <= half
+        same = near_f & (np.hypot(*(xy - xy[k]).T) <= static_m)
+        n_frames = len(np.unique(frames[near_f]))
+        if n_frames and len(np.unique(frames[same])) >= static_frac * n_frames:
+            drop[k] = True
+    out = []
+    keep = ~drop
+    for f in np.unique(frames[keep]):
+        sel = np.flatnonzero(keep & (frames == f))
+        b = sel[np.argmax(arr[sel, 3])]
+        out.append((int(f), float(arr[b, 1]), float(arr[b, 2]), float(arr[b, 3])))
+    return out
+
+
 def _kinds(dets: sv.Detections) -> np.ndarray:
     return np.asarray(dets.data.get(KIND_KEY, np.full(len(dets), "", dtype=object))).astype(str)
 
@@ -197,8 +243,13 @@ def frames_to_tracks(
     cfg: dict[str, Any] | None = None,
     ball_detector: FrameDetector | None = None,
     homographies_out: list | None = None,
+    homographies_in: list | None = None,
 ) -> pd.DataFrame:
     """Core pipeline on an iterable of BGR frames (models injected, so it is testable).
+
+    If `homographies_in` is given (per-frame image -> pitch homographies, e.g. from a hand
+    calibration, `calib.manual`), the keypoint model is not used: a frame is wide when it has a
+    homography and enough grass, and the given homographies are used as they are (no smoothing).
 
     If `homographies_out` is a list, the per-frame image -> pitch homographies (in the
     broadcast pitch frame, before direction normalising) are appended to it.
@@ -223,6 +274,7 @@ def frames_to_tracks(
     feat_rows: list[int] = []
     seen: dict[int, int] = {}  # track id -> player observations so far
     kept: dict[int, int] = {}  # track id -> crops stored
+    ball_cands: list[tuple[int, float, float, float]] = []  # frame, u, v, conf
 
     shot = 0
     for i, frame in enumerate(frames):
@@ -231,20 +283,26 @@ def frames_to_tracks(
             tracker.reset()
         shot_ids.append(shot)
 
-        kxy, kc = keypoint_model(frame)
-        fit = homography_from_keypoints(
-            kxy,
-            kc,
-            kp_conf,
-            hcfg["min_keypoints"],
-            hcfg["ransac_threshold_m"],
-            hcfg["max_reproj_px"],
-        )
-        raw_H.append(None if fit is None else fit.H)
-        reproj.append(np.nan if fit is None else fit.reproj_px)
-        wide = is_wide(
-            frame, int((kc >= kp_conf).sum()), scfg["wide_min_keypoints"], scfg["wide_min_green"]
-        )
+        if homographies_in is not None:
+            H_in = homographies_in[i] if i < len(homographies_in) else None
+            raw_H.append(H_in)
+            reproj.append(np.nan)
+            wide = H_in is not None and green_fraction(frame) >= scfg["wide_min_green"]
+        else:
+            kxy, kc = keypoint_model(frame)
+            fit = homography_from_keypoints(
+                kxy,
+                kc,
+                kp_conf,
+                hcfg["min_keypoints"],
+                hcfg["ransac_threshold_m"],
+                hcfg["max_reproj_px"],
+            )
+            raw_H.append(None if fit is None else fit.H)
+            reproj.append(np.nan if fit is None else fit.reproj_px)
+            wide = is_wide(
+                frame, int((kc >= kp_conf).sum()), scfg["wide_min_keypoints"], scfg["wide_min_green"]
+            )
         frame_wide.append(wide)
         if not wide:
             continue
@@ -279,33 +337,27 @@ def frames_to_tracks(
         balls = dets[kinds == "ball"]
         if ball_detector is not None:
             balls = sv.Detections.merge([balls, ball_detector(frame)])
-        ball = best_ball(balls)
-        if len(ball):
+        if len(balls) and balls.confidence is not None:
+            for (x1, y1, x2, y2), c in zip(balls.xyxy, balls.confidence):
+                ball_cands.append((i, (x1 + x2) / 2, (y1 + y2) / 2, float(c)))
+        elif len(balls):
+            ball = best_ball(balls)
             x1, y1, x2, y2 = ball.xyxy[0]
-            c = float(ball.confidence[0]) if ball.confidence is not None else 1.0
-            obs.append(
-                {
-                    "frame": i,
-                    "track_id": BALL_TRACK_ID,
-                    "kind": "ball",
-                    "conf": c,
-                    "u": (x1 + x2) / 2,
-                    "v": (y1 + y2) / 2,
-                }
-            )
+            ball_cands.append((i, (x1 + x2) / 2, (y1 + y2) / 2, 1.0))
 
     n = len(shot_ids)
     if n == 0:
         raise ValueError("clip has no frames")
     shots = np.asarray(shot_ids)
     mask = wide_mask(shots, np.asarray(frame_wide), scfg["wide_shot_fraction"])
-    Hs = smooth_homographies(
-        [h if mask[f] else None for f, h in enumerate(raw_H)], hcfg["smoothing_window"], shots
-    )
+    window = 1 if homographies_in is not None else hcfg["smoothing_window"]
+    Hs = smooth_homographies([h if mask[f] else None for f, h in enumerate(raw_H)], window, shots)
     Hs = carry_forward(Hs, shots)
     for f in np.flatnonzero(~mask):
         Hs[f] = None
 
+    for f, u, v, c in select_ball(ball_cands, Hs, fps):
+        obs.append({"frame": f, "track_id": BALL_TRACK_ID, "kind": "ball", "conf": c, "u": u, "v": v})
     df = pd.DataFrame(obs, columns=["frame", "track_id", "kind", "conf", "u", "v"])
     df["feat_idx"] = -1
     df.loc[feat_rows, "feat_idx"] = np.arange(len(feat_rows))
@@ -422,14 +474,14 @@ def _assign_teams(
 
 
 def build_models(
-    cfg: dict[str, Any],
-) -> tuple[YoloDetector, YoloPitchKeypoints, TiledBallDetector | None]:
+    cfg: dict[str, Any], keypoints: bool = True
+) -> tuple[YoloDetector, YoloPitchKeypoints | None, TiledBallDetector | None]:
     """Load the YOLO models named in the config (raises MissingWeightsError with instructions)."""
     d, b, m = cfg["detector"], cfg["ball"], cfg["models"]
     detector = YoloDetector(
         m["players"], d["conf"], d["nms_iou"], d["imgsz"], d["class_names"], cfg["device"]
     )
-    keypoints = YoloPitchKeypoints(m["pitch"], device=cfg["device"])
+    kp = YoloPitchKeypoints(m["pitch"], device=cfg["device"]) if keypoints else None
     ball = None
     if m.get("ball") and Path(m["ball"]).exists():
         ball = TiledBallDetector(
@@ -444,7 +496,7 @@ def build_models(
         )
     else:
         warnings.warn("no ball model found; using the player model's ball class only")
-    return detector, keypoints, ball
+    return detector, kp, ball
 
 
 def clip_to_tracks(
@@ -454,26 +506,47 @@ def clip_to_tracks(
     kick_frame: int | None = None,
     config: str | Path | dict[str, Any] | None = None,
     homographies_out: list | None = None,
+    calib: str | Path | bool | None = None,
 ) -> pd.DataFrame:
-    """Run the vision stage on a corner clip and return a validated tracks table."""
+    """Run the vision stage on a corner clip and return a validated tracks table.
+
+    `calib`: a hand calibration file (`calib.manual`). None = use
+    `data/labels/{clip}.calib.json` if it exists, else the keypoint model; False = always use
+    the keypoint model.
+    """
     cfg = config if isinstance(config, dict) else load_config(config)
     fps, _, _ = video_info(clip_path)
     if abs(fps - cfg["fps"]) > 0.5:
         warnings.warn(
             f"{clip_path} is {fps:.2f} fps, expected {cfg['fps']}; re-cut with ingest.clips"
         )
-    detector, keypoints, ball = build_models(cfg)
-    return frames_to_tracks(
+    Hs_in = None
+    line_px = float("nan")
+    if calib is None:
+        auto = calib_path(clip_path, REPO_ROOT / LABELS_DIR)
+        calib = auto if auto.exists() else False
+    if calib is not False:
+        cc = calibrate_clip(clip_path, Path(calib))  # type: ignore[arg-type]
+        Hs_in = cc.H
+        if np.isfinite(cc.median_px).any():
+            line_px = float(np.nanmean(cc.median_px))
+    detector, keypoints, ball = build_models(cfg, keypoints=Hs_in is None)
+    df = frames_to_tracks(
         iter_frames(clip_path),
         detector,
-        keypoints,
+        keypoints,  # type: ignore[arg-type]
         side,
         attacking_right,
         kick_frame,
         cfg,
         ball,
         homographies_out,
+        Hs_in,
     )
+    df.attrs["calibration"] = "manual" if Hs_in is not None else "keypoints"
+    if Hs_in is not None:
+        df.attrs["mean_reproj_px"] = line_px  # line-fit distance, px
+    return df
 
 
 def homography_path(tracks_path: str | Path) -> Path:
@@ -514,11 +587,17 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(attacking_right=None)  # None = infer from where the players stand
     p.add_argument("--kick-frame", type=int, default=None)
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p.add_argument(
+        "--calib", type=Path, default=None,
+        help="hand calibration JSON (default: data/labels/{clip}.calib.json if it exists)",
+    )
+    p.add_argument("--no-calib", action="store_true", help="ignore hand calibration files")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     try:
         Hs: list = []
-        df = clip_to_tracks(a.clip, a.side, a.attacking_right, a.kick_frame, a.config, Hs)
+        calib = False if a.no_calib else a.calib
+        df = clip_to_tracks(a.clip, a.side, a.attacking_right, a.kick_frame, a.config, Hs, calib)
     except FileNotFoundError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -528,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"wrote {len(df)} rows, {df['track_id'].nunique()} tracks, kick frame {df.attrs['kick_frame']}, "
         f"wide {df.attrs['wide_frames']:.0%}, reproj {df.attrs['mean_reproj_px']:.1f}px, "
-        f"side {df.attrs['side']}, attacking {'right' if df.attrs['attacking_right'] else 'left'}"
+        f"calib {df.attrs.get('calibration')}, side {df.attrs['side']}, attacking {'right' if df.attrs['attacking_right'] else 'left'}"
         f"{' (inferred: ' + ', '.join(df.attrs['inferred']) + ')' if df.attrs['inferred'] else ''}"
         f" -> {a.out}"
     )

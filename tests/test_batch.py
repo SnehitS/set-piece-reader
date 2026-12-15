@@ -35,7 +35,7 @@ def test_batch_runs_all_steps_and_skips_done_ones(tmp_path, monkeypatch):
         Path(out).write_bytes(b"x")
         return Path(out)
 
-    def fake_tracks(clip, side, attacking_right, kick_frame, config, Hs):
+    def fake_tracks(clip, side, attacking_right, kick_frame, config, Hs, calib=None):
         calls["track"] += 1
         df, _ = make_corner("gk_crowd_far_post", side=side, seed=calls["track"])
         df.attrs.update(side=side, attacking_right=True, kick_frame=75, wide_frames=1.0,

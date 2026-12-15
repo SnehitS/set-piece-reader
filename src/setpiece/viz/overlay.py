@@ -19,20 +19,9 @@ import numpy as np
 import pandas as pd
 
 from setpiece.calib.homography import project_points
+from setpiece.calib.lines import pitch_polylines
 from setpiece.ingest.clips import iter_frames, video_info
-from setpiece.pitch import (
-    GOAL_HALF_WIDTH,
-    HALF_WIDTH,
-    PEN_BOX_DEPTH,
-    PEN_BOX_HALF_WIDTH,
-    PITCH_LENGTH,
-    PITCH_WIDTH,
-    SIX_YARD_DEPTH,
-    SIX_YARD_HALF_WIDTH,
-    Side,
-    from_canonical,
-    normalise_direction,
-)
+from setpiece.pitch import Side, from_canonical, normalise_direction
 from setpiece.vision.pipeline import homography_path, load_homographies
 
 TEAM_BGR = {
@@ -43,35 +32,6 @@ TEAM_BGR = {
     "unknown": (160, 160, 160),
 }
 LINE_BGR = (255, 0, 255)
-
-
-def _arc(cx: float, cy: float, r: float, a0: float, a1: float, n: int = 40) -> np.ndarray:
-    a = np.linspace(np.radians(a0), np.radians(a1), n)
-    return np.c_[cx + r * np.cos(a), cy + r * np.sin(a)]
-
-
-def pitch_polylines() -> list[np.ndarray]:
-    """Pitch markings as polylines in metres (105 x 68, origin bottom-left)."""
-    L, W, c = PITCH_LENGTH, PITCH_WIDTH, HALF_WIDTH
-    lines = [
-        np.array([[0, 0], [L, 0], [L, W], [0, W], [0, 0]]),
-        np.array([[L / 2, 0], [L / 2, W]]),
-        _arc(L / 2, c, 9.15, 0, 360, 80),
-    ]
-    for gx, s in ((0.0, 1.0), (L, -1.0)):
-        for depth, hw in ((PEN_BOX_DEPTH, PEN_BOX_HALF_WIDTH), (SIX_YARD_DEPTH, SIX_YARD_HALF_WIDTH)):
-            lines.append(
-                np.array(
-                    [[gx, c - hw], [gx + s * depth, c - hw], [gx + s * depth, c + hw], [gx, c + hw]]
-                )
-            )
-        spot = gx + s * 11.0
-        # penalty arc: the part of the 9.15 m circle outside the box
-        half = np.degrees(np.arccos((PEN_BOX_DEPTH - 11.0) / 9.15))
-        mid = 0.0 if s > 0 else 180.0
-        lines.append(_arc(spot, c, 9.15, mid - half, mid + half))
-        lines.append(np.array([[gx, c - GOAL_HALF_WIDTH], [gx, c + GOAL_HALF_WIDTH]]))
-    return [ln.astype(float) for ln in lines]
 
 
 def canonical_to_broadcast(xy: np.ndarray, side: Side, attacking_right: bool) -> np.ndarray:
