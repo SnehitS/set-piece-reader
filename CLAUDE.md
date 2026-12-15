@@ -86,6 +86,7 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 - Corner views usually show the penalty box clearly (good keypoints: 6-yard box, penalty box, penalty spot, goal line). If a frame has fewer than 4 reliable keypoints, carry the last good homography forward.
 - Validate with re-projection error, and visually by overlaying projected pitch lines on the frame.
 - Better later: the SoccerNet calibration models (PnLCalib, NBJW) give a full camera model and handle more frames.
+- **Click-to-calibrate (`calib/manual.py`, `calib/lines.py`, `calib/click.py`)**: the Roboflow keypoint model fails on the high Premier League corner camera. Fallback: 4+ named landmarks clicked on one frame (`data/labels/{clip}.calib.json`) → homography snapped to the painted lines (robust fit to the line centrelines) → camera followed through the shot with optical flow + per-frame line refinement → other wide shots of the clip picked up automatically by snapping the nearest calibration onto their lines (accepted only if ≥ 80% of line samples agree). The pipeline uses the calibration file whenever it exists.
 
 ### Stage 4: Team, identity and roles
 - **Team:** shirt-colour (HSV histogram) KMeans (k=2) is the default; SigLIP crop embeddings → UMAP → KMeans is available (`team.method: siglip` in `configs/vision.yaml`). On the sample clips colour was as good or better and cheaper. Re-compare on Arsenal clips. GKs and referees are separated by detector class.
@@ -297,6 +298,7 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 | Cut a corner clip | `setpiece.ingest.clips.cut_corner_clip(video, t_seconds, out)` |
 | Everything for new corners | `py -m setpiece.batch` (index → clips → tracks → overlay stills → drafts in `data/corners_auto/`). See `docs/DATA_COLLECTION.md` |
 | Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --out data/tracks/X.parquet` (side/direction inferred unless given) |
+| Click-to-calibrate a clip | `py -m setpiece.calib.click data/clips/X.mp4 [--goal L]` (writes `data/labels/X.calib.json`; pipeline and batch pick it up) |
 | Calibration check | `py -m setpiece.viz.overlay data/clips/X.mp4 data/tracks/X.parquet --side L --attacking-right --out outputs/X_overlay.mp4 --frame 100 --still outputs/X.jpg` |
 | Dashboard | `py -m streamlit run apps/dashboard.py` (synthetic demo when `data/corners` is empty) |
 | Label / verify | `py -m streamlit run apps/labeler.py` (demo mode works with no data) |
@@ -344,3 +346,10 @@ Real and synthetic corners never mix: every record has `source`, and loaders ref
 - **2026-12-12 (roles + fold-fitted labels):** Player **roles** added (Known hard problem 6). `PlayerPos` / `Run` / `Contact` have an optional `role` (old JSON still loads). Roles come from the role templates (`playbook.align.role_names`: functional names such as `FAR_POST_TARGET`, `GK_SCREEN_2`, `EDGE`, plus `TAKER` / `EXTRA`), written by `playbook.roles.assign_roles` from **setup positions only**, so setup roles are pre-kick features. The playbook report writes roles into `records/*.json`. New prediction target `first_contact_role`, plus role features (`near_*_role`, `n_att_extra`).
   - No more label leakage in CV: `predict.folds.fit_fold` fits the role templates and routine clusters on each training fold only. Held-out corners are mapped with `RoleAlignment.transform` and `PlaybookClusters.assign` (nearest centroid). `routine_source="stored"` keeps human-named routine ids. The dashboard's leave-match-out predictor does the same.
   - Synthetic results, 200 corners, variation 1.0, leave-one-match-out, lgbm vs global baseline: first contact by **name** top-1 0.24 vs 0.23 (log-loss skill 0.04); by **role** top-1 0.38 vs 0.23 (skill 0.18). Routine top-1 0.45 vs 0.24; target zone 0.41 vs 0.25. The role is far more predictable than the name. These are still synthetic numbers.
+- **2026-12-13: first real Arsenal corner processed** (Arsenal v Wolves, 13 Dec 2025, 37' corner, from a 1080p NBC highlights package the user supplied; `data/clips/2025-12-13_ARS_WOL_04.mp4`).
+  - 360p highlights are unusable: calibration fails and the ball is not found. Use 720p+, ideally 1080p.
+  - The Roboflow pitch-keypoint model **fails on this camera angle** (keypoints land in the wrong places, so there is no homography). Built click-to-calibrate (see Stage 3). With 7 clicks on one frame: lines sit on the paint across the whole clip (line-fit median 0.8 px), 78% of frames usable (setup shot plus an earlier shot picked up automatically), players land on their feet, teams split correctly, side L / attacking right inferred correctly.
+  - Spare balls: ball boys' balls behind the goal line were being tracked as the match ball. `vision.pipeline.select_ball` now drops still candidates off the pitch.
+  - Still weak on this clip: the detector misses the taker against the advertising boards and the GK inside the crowded goal; the ball is missed at the flag (hidden by the taker) and in the air against the crowd, so the kick frame falls back to the clip default (correct here, since the clip is cut around the index time). The labeller fixes these by hand for now.
+  - **Next:** process the other wide corners in this video (around 69' and 70'); get 720p+ footage for more matches; try the SoccerNet calibration models to remove the clicking.
+

@@ -1,0 +1,14 @@
+{
+  "clip": "2025-12-13_ARS_WOL_04",
+  "anchors": [
+    {"frame": 200, "points": {
+      "R_far_flag": [502, 323],
+      "R_far_box_goalline": [789, 397],
+      "R_far_box_corner": [86, 459],
+      "R_far_6yd_goalline": [1064, 469],
+      "R_far_6yd_corner": [846, 492],
+      "R_near_6yd_corner": [1434, 662],
+      "R_near_box_corner": [1305, 909]
+    }}
+  ]
+}
