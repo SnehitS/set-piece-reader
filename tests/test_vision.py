@@ -402,25 +402,33 @@ def test_corner_shot_keeps_the_kick_shot_or_the_one_right_after_a_cut():
     assert corner_shot(shots, mask, 5, 25) == (5, 0)
 
 
-def test_find_goalkeeper_is_the_odd_kit_in_the_goal_mouth():
-    from setpiece.vision.team import find_goalkeeper
+def test_find_goalkeepers_is_the_odd_kit_in_the_goal_mouth():
+    from setpiece.vision.team import colour_feature, find_goalkeepers
 
     rng = np.random.default_rng(0)
-    red, teal, black = np.eye(3)[0] * 1.0, np.eye(3)[1] * 1.0, np.eye(3)[2] * 1.0
-    feats, cluster, pos = {}, {}, {}
-    for t in range(16):  # 8 red attackers, 8 teal defenders, spread over the box
-        base, c = (red, 0) if t < 8 else (teal, 1)
-        feats[t] = base + rng.normal(0, 0.05, 3)
-        cluster[t] = c
-        pos[t] = np.array([96.0 + (t % 5), 28.0 + t % 12])
-    pos[3] = np.array([104.0, 34.0])  # an attacker crowding the keeper: right kit, in the goal
-    feats[99], cluster[99], pos[99] = black + rng.normal(0, 0.05, 3), 1, np.array([104.5, 33.5])
-    assert find_goalkeeper(feats, cluster, pos) == 99
-    pos[99] = np.array([90.0, 34.0])  # odd kit but nowhere near the goal: not the keeper
-    assert find_goalkeeper(feats, cluster, pos) is None
-    pos[99] = np.array([104.5, 33.5])
-    feats[99] = teal + rng.normal(0, 0.05, 3)  # keeper in the defenders' colour: no outlier
-    assert find_goalkeeper(feats, cluster, pos) is None
+
+    def shirts(bgr, n=8):
+        crops = np.clip(np.array(bgr) + rng.normal(0, 6, (n, 20, 12, 3)), 0, 255).astype(np.uint8)
+        return [colour_feature(c) for c in crops]
+
+    red, teal, black = (40, 30, 200), (190, 210, 110), (35, 30, 30)
+    feats, ids, cluster, pos = [], [], {}, {}
+
+    def add(t, bgr, c, xy):
+        f = shirts(bgr)
+        feats.extend(f)
+        ids.extend([t] * len(f))
+        cluster[t], pos[t] = c, np.array(xy)
+
+    for t in range(16):
+        add(t, red if t < 8 else teal, int(t >= 8), [96.0 + t % 5, 28.0 + t % 12])
+    pos[3] = np.array([104.0, 34.0])  # attacker crowding the keeper: in the goal mouth, own kit
+    add(99, black, 1, [104.5, 33.5])  # the keeper, put in the defenders' cluster
+    add(50, black, 1, [84.0, 34.0])  # the referee: same colour, nowhere near the goal
+    got = find_goalkeepers(np.array(feats), np.array(ids), cluster, pos)
+    assert got == [99]
+    add(98, black, 0, [103.5, 32.0])  # a second fragment of the keeper
+    assert find_goalkeepers(np.array(feats), np.array(ids), cluster, pos) == [98, 99]
 
 
 def test_stitch_tracks_joins_fragments_of_one_player_only():

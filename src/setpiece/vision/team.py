@@ -132,44 +132,44 @@ def goalkeeper_team(x_normalised: float) -> str:
 
 
 GOAL_MOUTH = {"min_x": 101.5, "y": (28.0, 40.0)}  # normalised frame: in front of the goal at x = 105
-GK_OUTLIER = 2.0  # GK kit must be this many typical spreads away from both team colours
+GK_FOREIGN = 0.55  # share of shirt pixels in colours neither team wears: keepers 0.65-0.91,
+#                    outfield players in the goal mouth up to 0.49 (three Wolves corners)
+WORN_SHARE = 0.02  # a colour bin holding this share of a team's shirt pixels is "worn" by it
 
 
-def find_goalkeeper(
-    track_feats: Mapping[int, np.ndarray],
+def find_goalkeepers(
+    feats: np.ndarray,
+    track_ids: np.ndarray,
     track_cluster: Mapping[int, int],
     positions: Mapping[int, np.ndarray],
-    min_score: float = GK_OUTLIER,
-) -> int | None:
-    """Track id of the defending goalkeeper among tracks the detector called "player".
+    min_foreign: float = GK_FOREIGN,
+    min_obs: int = 5,
+) -> list[int]:
+    """Track ids of the defending goalkeeper among tracks the detector called "player".
 
-    The detector rarely labels the keeper in a crowded goal, so he gets split into one of the
-    two team colours. But his kit matches neither: among players standing in the goal mouth
-    (positions in the normalised frame, attack toward x = 105), the keeper is the one whose
-    mean colour feature is furthest from both team centroids, measured in units of the typical
-    distance of a track to its own centroid. None if nobody stands out by `min_score`.
+    The detector rarely labels the keeper in a crowded goal, so he is split into one of the two
+    team colours. But his kit matches neither: for players in the goal mouth (positions in the
+    normalised frame, attack toward x = 105) we take the share of shirt pixels whose colour
+    neither team wears. `feats` are `colour_feature` rows (square-rooted histograms), one per
+    observation, with their `track_ids`. Several ids = fragments of the one keeper.
     """
-    tids = [t for t in track_feats if t in track_cluster]
-    if len(tids) < 4:
-        return None
-    X = np.stack([track_feats[t] for t in tids])
-    lab = np.array([track_cluster[t] for t in tids])
-    cents = {c: X[lab == c].mean(0) for c in set(lab.tolist())}
-    own = np.array([np.linalg.norm(x - cents[c]) for x, c in zip(X, lab)])
-    spread = float(np.median(own))
-    if spread <= 0:
-        return None
-    best, best_score = None, min_score
-    for t, x in zip(tids, X):
-        xy = positions.get(t)
-        if xy is None or not np.all(np.isfinite(xy)):
+    track_ids = np.asarray(track_ids)
+    hist = np.asarray(feats, dtype=float) ** 2
+    lab = np.array([track_cluster.get(int(t), -1) for t in track_ids])
+    teams = [hist[lab == c].mean(0) for c in sorted(set(lab.tolist()) - {-1})]
+    if len(teams) < 2:
+        return []
+    worn = np.any([t >= WORN_SHARE for t in teams], axis=0)
+    foreign = hist[:, ~worn].sum(1)
+    out = []
+    for t in np.unique(track_ids):
+        xy, rows = positions.get(int(t)), track_ids == t
+        if xy is None or not np.all(np.isfinite(xy)) or rows.sum() < min_obs:
             continue
-        if not (xy[0] >= GOAL_MOUTH["min_x"] and GOAL_MOUTH["y"][0] <= xy[1] <= GOAL_MOUTH["y"][1]):
-            continue
-        score = min(np.linalg.norm(x - c) for c in cents.values()) / spread
-        if score >= best_score:
-            best, best_score = t, score
-    return best
+        in_mouth = xy[0] >= GOAL_MOUTH["min_x"] and GOAL_MOUTH["y"][0] <= xy[1] <= GOAL_MOUTH["y"][1]
+        if in_mouth and np.median(foreign[rows]) >= min_foreign:
+            out.append(int(t))
+    return out
 
 
 # ---------- classifiers with a common fit(crops) / predict(crops) interface ----------

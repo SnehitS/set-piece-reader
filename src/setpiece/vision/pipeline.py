@@ -52,7 +52,7 @@ from setpiece.vision.team import (
     ColourTeamClassifier,
     attacking_cluster,
     classify_crops,
-    find_goalkeeper,
+    find_goalkeepers,
     goalkeeper_team,
     make_team_classifier,
     vote_per_track,
@@ -570,18 +570,12 @@ def _assign_teams(
     team[is_player & cl.notna() & (cl != att)] = "def"
 
     # the keeper in a crowded goal is usually detected as a "player": find him by his kit
-    gks = df[(df["kind"] == "goalkeeper") & (team == "def")]
-    if not ((gks["frame"] - kick_frame).abs() <= KICK_SEARCH_FRAMES).any():
-        feats = ColourTeamClassifier.features([crops[i] for i in players["feat_idx"].to_numpy()])
-        track_feats = {
-            int(t): feats[idx].mean(0)
-            for t, idx in players.groupby("track_id").indices.items()
-        }
-        gk = find_goalkeeper(track_feats, track_cluster, positions)
-        if gk is not None:
-            rows = df["track_id"] == gk
-            df.loc[rows, "kind"] = "goalkeeper"
-            team[rows] = "def"
+    # (done even if the detector labelled him in a few frames: those are rarely the setup)
+    feats = ColourTeamClassifier.features([crops[i] for i in players["feat_idx"].to_numpy()])
+    gk = find_goalkeepers(feats, players["track_id"].to_numpy(), track_cluster, positions)
+    rows = df["track_id"].isin(gk)
+    df.loc[rows, "kind"] = "goalkeeper"
+    team[rows] = "def"
     return team
 
 
