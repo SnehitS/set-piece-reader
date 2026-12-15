@@ -1,4 +1,4 @@
-"""Delivery: first contact, target zone, delivery type and observed swing.
+r"""Delivery: first contact, target zone, delivery type and observed swing.
 
 Sign convention (canonical frame, corner from the (105, 0) flag)::
 
@@ -55,6 +55,9 @@ DELIVERY_THRESHOLDS = {
     "min_swing": 0.008,  # |curvature| below this = no visible swing
     "driven_speed": 24.0,  # m/s average over the flight
     "no_contact_t": 2.0,  # flight used for swing when no contact is found
+    # trust the ball only where it was actually seen (not bridged by interpolation):
+    "contact_seen_frames": 3,  # a real ball sighting this close to the contact frame
+    "min_flight_seen": 0.5,  # share of the flight frames with a real sighting, for the swing
 }
 
 
@@ -277,12 +280,30 @@ def classify_delivery(
     return ("INSWING" if curv > 0 else "OUTSWING"), swing
 
 
+def seen_ball_frames(tracks: pd.DataFrame) -> np.ndarray:
+    """Frames where the ball was detected (not filled in by track interpolation)."""
+    b = tracks[tracks["kind"] == "ball"]
+    if "interpolated" in b:
+        b = b[~b["interpolated"].astype(bool)]
+    return np.unique(b["frame"].to_numpy(int))
+
+
 def analyse_delivery(tracks: pd.DataFrame, taker_id: int | None = None) -> DeliveryResult:
-    """Contact, target zone, delivery type and observed swing for one corner."""
+    """Contact, target zone, delivery type and observed swing for one corner.
+
+    Broadcast ball detection is patchy (small, in the air against the crowd), and long gaps are
+    bridged by straight lines. A contact is kept only if the ball was really seen within
+    `contact_seen_frames` of it, and the swing only if the ball was seen in at least
+    `min_flight_seen` of the flight. Otherwise those fields stay empty rather than wrong.
+    """
+    th = DELIVERY_THRESHOLDS
     res = DeliveryResult()
     if tracks.empty or not (tracks["kind"] == "ball").any():
         return res
+    seen = seen_ball_frames(tracks)
     frame, contact = detect_first_contact(tracks, taker_id)
+    if frame is not None and not (np.abs(seen - frame) <= th["contact_seen_frames"]).any():
+        frame, contact = None, None
     path = ball_path(tracks)
     pre = path[path["t"] < 0].dropna()
     p0 = (
@@ -305,7 +326,9 @@ def analyse_delivery(tracks: pd.DataFrame, taker_id: int | None = None) -> Deliv
         return res
     chord = float(np.hypot(*(xy_ok[-1] - xy_ok[0])))
     res.speed = chord / t_end if t_end > 0 else None
-    res.curvature = curvature(xy)
+    fl = flight.index.to_numpy(int)
+    seen_share = np.isin(fl, seen).mean() if len(fl) else 0.0
+    res.curvature = curvature(xy) if seen_share >= th["min_flight_seen"] else None
     res.delivery, res.observed_swing = classify_delivery(
         res.curvature, chord, res.speed, res.target_zone, contact.team if contact else None
     )

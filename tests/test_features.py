@@ -168,6 +168,30 @@ def test_curvature_sign_convention():
     assert classify_delivery(None, 39.0, None, None, None) == ("UNKNOWN", None)
 
 
+def _bridged(df, lo, hi):
+    """Ball rows with lo < t < hi turned into interpolation (as the vision stage bridges gaps)."""
+    df = df.copy()
+    df["interpolated"] = False
+    m = (df["kind"] == "ball") & (df["t"] > lo) & (df["t"] < hi)
+    df.loc[m, "interpolated"] = True
+    return df
+
+
+def test_swing_needs_the_ball_seen_in_flight():
+    df, truth = make_corner("gk_crowd_far_post", side="L", taker_foot="R", noise=0.0, seed=2)
+    assert analyse_delivery(df, taker_id=1).observed_swing == truth["observed_swing"]
+    res = analyse_delivery(_bridged(df, 0.05, truth["contact_t"] - 0.1), taker_id=1)
+    assert res.observed_swing is None and res.curvature is None
+    assert res.delivery == "UNKNOWN"
+    assert res.contact is not None  # the ball was still seen at the contact
+
+
+def test_contact_needs_the_ball_seen_near_it():
+    df, truth = make_corner("gk_crowd_far_post", side="L", taker_foot="R", noise=0.0, seed=2)
+    res = analyse_delivery(_bridged(df, 0.05, truth["contact_t"] + 1.0), taker_id=1)
+    assert res.contact is None and res.target_zone is None
+
+
 def test_contact_ignores_taker():
     df, truth = make_corner("short")
     _, contact = detect_first_contact(df, taker_id=1)
