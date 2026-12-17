@@ -58,6 +58,9 @@ DELIVERY_THRESHOLDS = {
     # trust the ball only where it was actually seen (not bridged by interpolation):
     "flag_radius": 3.0,  # the ball before the kick must be this close to the flag
     "contact_seen_frames": 3,  # a real ball sighting this close to the contact frame
+    # with a fitted 3D flight (attrs["flight"]): how sure to be before saying who touched it
+    "toucher_share": 0.35,
+    "team_share": 0.5,
     "min_flight_seen": 0.5,  # share of the flight frames with a real sighting, for the swing
 }
 
@@ -237,6 +240,37 @@ def detect_first_contact(
     return int(frames[idx]), contact
 
 
+def flight_contact(tracks: pd.DataFrame) -> tuple[int | None, Contact | None]:
+    """First contact from the fitted flight (`vision.ball_flight`): (frame, Contact).
+
+    The place is reliable, the player in a crowd often is not: the name is given only if one
+    player holds `toucher_share` of the weight, the team only if its players together hold
+    `team_share`. Teams and names come from the tracks, so the labeller's corrections count.
+    """
+    th, fl = DELIVERY_THRESHOLDS, tracks.attrs["flight"]
+    frame = int(fl["touch_frame"])
+    t = tracks.loc[tracks["frame"] == frame, "t"]
+    if t.empty:
+        return None, None
+    contact = Contact(team="unknown", x=float(fl["x"]), y=float(fl["y"]), t=float(t.iloc[0]))
+    first = fl["touched"][0]
+    if first["kind"] != "player":
+        contact.woodwork = True
+        return frame, contact
+    meta = track_meta(tracks)
+    teams = {"att": 0.0, "def": 0.0}
+    for thing in fl["touched"]:
+        if thing["track_id"] in meta.index and meta.loc[thing["track_id"], "team"] in teams:
+            teams[meta.loc[thing["track_id"], "team"]] += thing["share"]
+    team = max(teams, key=lambda k: teams[k])
+    if teams[team] >= th["team_share"]:
+        contact.team = team
+    who = first["track_id"]
+    if who in meta.index and first["share"] >= th["toucher_share"] and meta.loc[who, "team"] == contact.team:
+        contact.track_id, contact.name = int(who), str(meta.loc[who, "name"])
+    return frame, contact
+
+
 def curvature(xy: np.ndarray) -> float | None:
     """Signed mean deviation from the chord / chord length (> 0 = inswing, see module doc)."""
     xy = xy[~np.isnan(xy).any(axis=1)]
@@ -302,8 +336,11 @@ def analyse_delivery(tracks: pd.DataFrame, taker_id: int | None = None) -> Deliv
     if tracks.empty or not (tracks["kind"] == "ball").any():
         return res
     seen = seen_ball_frames(tracks)
-    frame, contact = detect_first_contact(tracks, taker_id)
-    if frame is not None and not (np.abs(seen - frame) <= th["contact_seen_frames"]).any():
+    if "flight" in tracks.attrs:
+        frame, contact = flight_contact(tracks)
+    else:
+        frame, contact = detect_first_contact(tracks, taker_id)
+    if "flight" not in tracks.attrs and frame is not None and not (np.abs(seen - frame) <= th["contact_seen_frames"]).any():
         frame, contact = None, None
     path = ball_path(tracks)
     # a corner is struck from the arc: a "ball" seen elsewhere before the kick is another one

@@ -112,6 +112,7 @@ class Contact(BaseModel):
     y: float | None = None
     t: float | None = None
     role: str | None = None  # attacker role, 'TAKER', or None (defensive / unknown)
+    woodwork: bool = False  # the ball hit the goal frame before anybody touched it
 
 
 class DefenceScheme(BaseModel):
