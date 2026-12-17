@@ -32,3 +32,4 @@ outputs/
 data/labels/*
 !data/labels/*.edits.json
 !data/labels/*.calib.json
+!data/labels/kick_frames.json

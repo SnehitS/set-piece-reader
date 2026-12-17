@@ -1,0 +1,89 @@
+{
+ "note": "Hand-read people at one frame just before the kick (1080p clip pixels). box = full body, guessed where hidden (occluded). number only where readable.",
+ "frames": [
+  {
+   "clip": "2025-12-13_ARS_WOL_03",
+   "frame": 231,
+   "people": [
+    {"team": "att", "kind": "taker", "box": [493, 247, 535, 320]},
+    {"team": "att", "kind": "player", "box": [257, 445, 299, 550]},
+    {"team": "att", "kind": "player", "box": [440, 552, 480, 667]},
+    {"team": "att", "kind": "player", "box": [762, 607, 819, 735]},
+    {"team": "att", "kind": "player", "box": [1276, 550, 1338, 662], "number": 14},
+    {"team": "att", "kind": "player", "box": [1322, 527, 1365, 640], "occluded": true},
+    {"team": "att", "kind": "player", "box": [1420, 490, 1448, 560], "number": 12, "occluded": true},
+    {"team": "att", "kind": "player", "box": [1433, 542, 1480, 662], "number": 2},
+    {"team": "att", "kind": "player", "box": [1530, 587, 1580, 697], "number": 36},
+    {"team": "att", "kind": "player", "box": [1712, 612, 1764, 736], "number": 11},
+    {"team": "def", "kind": "player", "box": [921, 427, 968, 527], "number": 11},
+    {"team": "def", "kind": "player", "box": [816, 516, 859, 628], "number": 8},
+    {"team": "def", "kind": "player", "box": [1190, 449, 1231, 567], "number": 9},
+    {"team": "def", "kind": "player", "box": [1200, 437, 1244, 536], "number": 6},
+    {"team": "def", "kind": "player", "box": [1302, 479, 1327, 560], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1400, 495, 1435, 600], "number": 7},
+    {"team": "def", "kind": "player", "box": [1326, 540, 1392, 657]},
+    {"team": "def", "kind": "player", "box": [1345, 528, 1400, 635], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1455, 535, 1500, 648], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1518, 495, 1580, 603], "number": 2},
+    {"team": "def", "kind": "goalkeeper", "box": [1362, 458, 1388, 568]},
+    {"team": "ref", "kind": "referee", "box": [151, 578, 220, 717]}
+   ]
+  },
+  {
+   "clip": "2025-12-13_ARS_WOL_04",
+   "frame": 192,
+   "people": [
+    {"team": "att", "kind": "taker", "box": [537, 258, 580, 322]},
+    {"team": "att", "kind": "player", "box": [382, 448, 433, 545]},
+    {"team": "att", "kind": "player", "box": [547, 552, 586, 656]},
+    {"team": "att", "kind": "player", "box": [762, 607, 810, 725], "number": 7},
+    {"team": "att", "kind": "player", "box": [1294, 534, 1332, 644], "number": 14},
+    {"team": "att", "kind": "player", "box": [1365, 522, 1402, 627]},
+    {"team": "att", "kind": "player", "box": [1400, 497, 1425, 585], "number": 12, "occluded": true},
+    {"team": "att", "kind": "player", "box": [1440, 481, 1465, 560], "occluded": true},
+    {"team": "att", "kind": "player", "box": [1541, 542, 1585, 652], "number": 36},
+    {"team": "att", "kind": "player", "box": [1638, 579, 1680, 688], "number": 11},
+    {"team": "def", "kind": "player", "box": [963, 422, 1000, 517], "number": 11},
+    {"team": "def", "kind": "player", "box": [858, 524, 897, 620]},
+    {"team": "def", "kind": "player", "box": [1168, 443, 1206, 550]},
+    {"team": "def", "kind": "player", "box": [1198, 431, 1234, 524], "number": 6},
+    {"team": "def", "kind": "player", "box": [1290, 474, 1318, 555], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1315, 545, 1340, 638], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1390, 520, 1450, 617]},
+    {"team": "def", "kind": "player", "box": [1420, 501, 1467, 600], "occluded": true},
+    {"team": "def", "kind": "player", "box": [1452, 503, 1492, 602]},
+    {"team": "def", "kind": "player", "box": [1545, 487, 1577, 555], "occluded": true},
+    {"team": "def", "kind": "goalkeeper", "box": [1328, 437, 1362, 553]},
+    {"team": "ref", "kind": "referee", "box": [456, 565, 501, 689]}
+   ]
+  },
+  {
+   "clip": "2025-12-13_ARS_WOL_08",
+   "frame": 216,
+   "people": [
+    {"team": "att", "kind": "taker", "box": [1376, 240, 1412, 305]},
+    {"team": "att", "kind": "player", "box": [1722, 355, 1764, 444]},
+    {"team": "att", "kind": "player", "box": [1356, 525, 1417, 632]},
+    {"team": "att", "kind": "player", "box": [1086, 613, 1140, 750], "number": 41},
+    {"team": "att", "kind": "player", "box": [795, 497, 842, 608], "number": 5},
+    {"team": "att", "kind": "player", "box": [688, 515, 743, 622], "number": 23},
+    {"team": "att", "kind": "player", "box": [700, 470, 748, 565], "occluded": true},
+    {"team": "att", "kind": "player", "box": [555, 458, 593, 557], "number": 2},
+    {"team": "att", "kind": "player", "box": [420, 472, 457, 575]},
+    {"team": "att", "kind": "player", "box": [288, 527, 327, 640], "number": 19},
+    {"team": "def", "kind": "player", "box": [932, 387, 972, 481], "number": 11},
+    {"team": "def", "kind": "player", "box": [1093, 498, 1146, 610], "number": 8},
+    {"team": "def", "kind": "player", "box": [757, 515, 800, 620], "number": 24},
+    {"team": "def", "kind": "player", "box": [668, 474, 712, 540], "number": 7, "occluded": true},
+    {"team": "def", "kind": "player", "box": [658, 522, 700, 620]},
+    {"team": "def", "kind": "player", "box": [708, 405, 738, 490], "occluded": true},
+    {"team": "def", "kind": "player", "box": [710, 430, 745, 490], "occluded": true},
+    {"team": "def", "kind": "player", "box": [610, 455, 645, 568]},
+    {"team": "def", "kind": "player", "box": [480, 450, 540, 545]},
+    {"team": "def", "kind": "player", "box": [456, 460, 500, 567]},
+    {"team": "def", "kind": "goalkeeper", "box": [553, 425, 580, 530], "occluded": true},
+    {"team": "ref", "kind": "referee", "box": [1208, 617, 1257, 757]}
+   ]
+  }
+ ]
+}
