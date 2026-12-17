@@ -53,11 +53,21 @@ from setpiece.vision.team import (
     attacking_cluster,
     classify_crops,
     find_goalkeepers,
+    find_officials,
     goalkeeper_team,
     make_team_classifier,
+    torso_crop,
     vote_per_track,
 )
-from setpiece.vision.track import PlayerTracker, interpolate_tracks, stitch_tracks
+from setpiece.vision.track import (
+    TRACKING,
+    PlayerTracker,
+    drop_doubles,
+    interpolate_tracks,
+    stitch_tracks,
+    torso_visible,
+    track_people,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "vision.yaml"
@@ -117,6 +127,7 @@ DEFAULTS: dict[str, Any] = {
     "team": {"method": "colour", "siglip": {}},
 }
 
+BOX_COLUMNS = ["box_x1", "box_y1", "box_x2", "box_y2"]  # people's boxes in clip pixels (ball: NaN)
 KICK_SEARCH_FRAMES = 50  # team decision uses player positions within 2 s of the kick
 
 
@@ -323,10 +334,8 @@ def frames_to_tracks(
     reproj: list[float] = []
     obs: list[dict[str, Any]] = []
     team_clf = make_team_classifier(cfg.get("team"), cfg.get("device", "auto"))
-    crops: list[np.ndarray] = []  # sampled player crops for the team classifier
-    feat_rows: list[int] = []
-    seen: dict[int, int] = {}  # track id -> player observations so far
-    kept: dict[int, int] = {}  # track id -> crops stored
+    crops: list[np.ndarray] = []  # one per person observation, for the team classifier
+    torsos: list[np.ndarray] = []  # the shirt only, for tracking by colour
     ball_cands: list[tuple[int, float, float, float]] = []  # frame, u, v, conf
     # top-down patches around each corner flag (broadcast frame), for the flag watch
     flags_b = [(0.0, 0.0), (0.0, PITCH_WIDTH), (PITCH_LENGTH, 0.0), (PITCH_LENGTH, PITCH_WIDTH)]
@@ -374,30 +383,28 @@ def frames_to_tracks(
         else:
             dets = detector(frame)
         kinds = _kinds(dets)
-        tracked = tracker.update(dets[kinds != "ball"])
-        feet = feet_points(tracked.xyxy)
-        tkinds = _kinds(tracked)
-        conf = tracked.confidence if tracked.confidence is not None else np.ones(len(tracked))
-        for j in range(len(tracked)):
-            tid = int(tracked.tracker_id[j])
-            if tkinds[j] == "player":
-                k = seen.get(tid, 0)
-                seen[tid] = k + 1
-                cap = team_clf.max_per_track
-                if k % team_clf.sample_every == 0 and (cap is None or kept.get(tid, 0) < cap):
-                    kept[tid] = kept.get(tid, 0) + 1
-                    crops.append(team_clf.crop(frame, tracked.xyxy[j]))
-                    feat_rows.append(len(obs))
+        # with a calibration, people are tracked after the loop (track_people); else ByteTrack here
+        people = dets[kinds != "ball"]
+        if homographies_in is None:
+            people = tracker.update(people)
+        feet = feet_points(people.xyxy)
+        tkinds = _kinds(people)
+        conf = people.confidence if people.confidence is not None else np.ones(len(people))
+        for j in range(len(people)):
             obs.append(
                 {
                     "frame": i,
-                    "track_id": int(tracked.tracker_id[j]),
+                    "track_id": 0 if homographies_in is not None else int(people.tracker_id[j]),
                     "kind": tkinds[j],
                     "conf": float(conf[j]),
                     "u": feet[j, 0],
                     "v": feet[j, 1],
+                    **dict(zip(BOX_COLUMNS, map(float, people.xyxy[j]))),
+                    "crop": len(crops),
                 }
             )
+            crops.append(team_clf.crop(frame, people.xyxy[j]))
+            torsos.append(torso_crop(frame, people.xyxy[j]))
 
         found = [dets[kinds == "ball"]]
         if ball_detector is not None:
@@ -418,11 +425,23 @@ def frames_to_tracks(
     for f in np.flatnonzero(~mask):
         Hs[f] = None
 
+    if homographies_in is not None and obs:
+        box = np.array([[o[c] for c in BOX_COLUMNS] for o in obs])
+        ids = track_people(
+            np.array([o["frame"] for o in obs]), box, np.array([o["conf"] for o in obs]),
+            ColourTeamClassifier.features(torsos), Hs, shots, cfg.get("tracking"),
+        )
+        for o, tid in zip(obs, ids):
+            o["track_id"] = int(tid)
+        obs = [o for o in obs if o["track_id"] > 0]
+
     for f, u, v, c in select_ball(ball_cands, Hs, fps):
         obs.append({"frame": f, "track_id": BALL_TRACK_ID, "kind": "ball", "conf": c, "u": u, "v": v})
-    df = pd.DataFrame(obs, columns=["frame", "track_id", "kind", "conf", "u", "v"])
-    df["feat_idx"] = -1
-    df.loc[feat_rows, "feat_idx"] = np.arange(len(feat_rows))
+    df = pd.DataFrame(obs, columns=["frame", "track_id", "kind", "conf", "u", "v", *BOX_COLUMNS, "crop"])
+    df["crop"] = df["crop"].fillna(-1).astype(int)
+    df["clean"] = 0.0  # share of the shirt in view
+    for _, g in df[df["kind"] != "ball"].groupby("frame"):
+        df.loc[g.index, "clean"] = torso_visible(g[BOX_COLUMNS].to_numpy(float))
     df = df[mask[df["frame"].to_numpy(dtype=int)]].reset_index(drop=True)
 
     # image -> pitch (broadcast frame) -> normalised frame
@@ -497,7 +516,7 @@ def frames_to_tracks(
             for f in np.flatnonzero(~keep):
                 Hs[f] = None
 
-    df["team"] = _assign_teams(df, crops, kick_frame, flag, team_clf)
+    df["team"] = _assign_teams(df, crops, torsos, kick_frame, flag, team_clf)
 
     xy_c = to_canonical(df[["xn", "yn"]].to_numpy(), side)
     out = pd.DataFrame(
@@ -510,15 +529,17 @@ def frames_to_tracks(
             "x": xy_c[:, 0],
             "y": xy_c[:, 1],
             "conf": df["conf"].astype(float),
+            **{c: df[c].astype(float) for c in BOX_COLUMNS},
         }
     )
     if cfg.get("stitch"):
         out = stitch_tracks(out, fps, **cfg["stitch"])
-    out = interpolate_tracks(out, max_gap=max_gap)
+    out = interpolate_tracks(out, max_gap=max_gap, cols=("x", "y", *BOX_COLUMNS))
+    out = drop_doubles(out)
     out = out[mask[out["frame"].to_numpy(dtype=int)]]
     out["track_id"] = out["track_id"].astype(int)
     out["t"] = (out["frame"] - kick_frame) / fps
-    out = validate_tracks(out[TRACK_COLUMNS + ["conf", "interpolated"]].reset_index(drop=True))
+    out = validate_tracks(out[TRACK_COLUMNS + ["conf", "interpolated", *BOX_COLUMNS]].reset_index(drop=True))
     out.attrs.update(
         kick_frame=int(kick_frame),
         n_frames=n,
@@ -539,6 +560,7 @@ def frames_to_tracks(
 def _assign_teams(
     df: pd.DataFrame,
     crops: list[np.ndarray],
+    torsos: list[np.ndarray],
     kick_frame: int,
     flag: tuple[float, float],
     team_clf: Any,
@@ -551,10 +573,17 @@ def _assign_teams(
         if np.isfinite(x):
             team[g.index] = goalkeeper_team(float(x))
 
-    players = df[(df["kind"] == "player") & (df["feat_idx"] >= 0)]
+    players = df[(df["kind"] == "player") & (df["crop"] >= 0)]
+    # a shirt behind somebody else shows the other one's colours: use clear views where there are any
+    clear = players["clean"] >= TRACKING["clean"]
+    players = players[clear | ~players["track_id"].isin(players.loc[clear, "track_id"])]
+    nth = players.groupby("track_id").cumcount()
+    players = players[nth % team_clf.sample_every == 0]
+    if team_clf.max_per_track is not None:
+        players = players[players.groupby("track_id").cumcount() < team_clf.max_per_track]
     if len(players) < 2:
         return team
-    labels = classify_crops(team_clf, [crops[i] for i in players["feat_idx"].to_numpy()])
+    labels = classify_crops(team_clf, [crops[i] for i in players["crop"].to_numpy()])
     track_cluster = vote_per_track(players["track_id"].to_numpy(), labels)
 
     near = df[(df["kind"] == "player") & np.isfinite(df["xn"])]
@@ -574,11 +603,14 @@ def _assign_teams(
 
     # the keeper in a crowded goal is usually detected as a "player": find him by his kit
     # (done even if the detector labelled him in a few frames: those are rarely the setup)
-    feats = ColourTeamClassifier.features([crops[i] for i in players["feat_idx"].to_numpy()])
+    feats = ColourTeamClassifier.features([torsos[i] for i in players["crop"].to_numpy()])
     gk = find_goalkeepers(feats, players["track_id"].to_numpy(), track_cluster, positions)
     rows = df["track_id"].isin(gk)
     df.loc[rows, "kind"] = "goalkeeper"
     team[rows] = "def"
+    rows = df["track_id"].isin(find_officials(feats, players["track_id"].to_numpy(), track_cluster, positions))
+    df.loc[rows, "kind"] = "referee"
+    team[rows] = "ref"
     return team
 
 
