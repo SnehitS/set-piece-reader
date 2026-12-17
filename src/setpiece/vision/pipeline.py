@@ -45,9 +45,9 @@ from setpiece.vision.detect import (
     FrameDetector,
     TiledBallDetector,
     YoloDetector,
-    best_ball,
 )
 from setpiece.vision.kickwatch import flag_patch, kick_by_shot
+from setpiece.vision.people import PeopleDetector
 from setpiece.vision.team import (
     ColourTeamClassifier,
     attacking_cluster,
@@ -69,8 +69,11 @@ DEFAULTS: dict[str, Any] = {
         "players": "models/football-player-detection.pt",
         "ball": "models/football-ball-detection.pt",
         "pitch": "models/football-pitch-detection.pt",
+        "people": "models/yolo26x.pt",
     },
     "detector": {"conf": 0.3, "nms_iou": 0.5, "imgsz": 1280, "class_names": None},
+    # general person detector, zoomed in on the goal mouth and the flags (vision.people)
+    "people": {"enabled": True, "conf": 0.2, "imgsz": 1280, "zoom": 2.0, "iou": 0.7},
     "ball": {
         "conf": 0.2,
         "imgsz": 640,
@@ -366,7 +369,10 @@ def frames_to_tracks(
                 if pt is not None:
                     flag_patches[fl][i] = pt
 
-        dets = detector(frame)
+        if getattr(detector, "needs_homography", False):  # vision.people: zooms in, drops the crowd
+            dets = detector(frame, raw_H[-1])
+        else:
+            dets = detector(frame)
         kinds = _kinds(dets)
         tracked = tracker.update(dets[kinds != "ball"])
         feet = feet_points(tracked.xyxy)
@@ -393,16 +399,13 @@ def frames_to_tracks(
                 }
             )
 
-        balls = dets[kinds == "ball"]
+        found = [dets[kinds == "ball"]]
         if ball_detector is not None:
-            balls = sv.Detections.merge([balls, ball_detector(frame)])
-        if len(balls) and balls.confidence is not None:
-            for (x1, y1, x2, y2), c in zip(balls.xyxy, balls.confidence):
+            found.append(ball_detector(frame))
+        for balls in found:
+            bconf = balls.confidence if balls.confidence is not None else np.ones(len(balls))
+            for (x1, y1, x2, y2), c in zip(balls.xyxy, bconf):
                 ball_cands.append((i, (x1 + x2) / 2, (y1 + y2) / 2, float(c)))
-        elif len(balls):
-            ball = best_ball(balls)
-            x1, y1, x2, y2 = ball.xyxy[0]
-            ball_cands.append((i, (x1 + x2) / 2, (y1 + y2) / 2, 1.0))
 
     n = len(shot_ids)
     if n == 0:
@@ -581,12 +584,18 @@ def _assign_teams(
 
 def build_models(
     cfg: dict[str, Any], keypoints: bool = True
-) -> tuple[YoloDetector, YoloPitchKeypoints | None, TiledBallDetector | None]:
+) -> tuple[FrameDetector, YoloPitchKeypoints | None, TiledBallDetector | None]:
     """Load the YOLO models named in the config (raises MissingWeightsError with instructions)."""
     d, b, m = cfg["detector"], cfg["ball"], cfg["models"]
-    detector = YoloDetector(
+    detector: FrameDetector = YoloDetector(
         m["players"], d["conf"], d["nms_iou"], d["imgsz"], d["class_names"], cfg["device"]
     )
+    pcfg = dict(cfg.get("people") or {})
+    if pcfg.pop("enabled", False):
+        if m.get("people") and Path(m["people"]).exists():
+            detector = PeopleDetector(detector, m["people"], **pcfg, device=cfg["device"])
+        else:
+            warnings.warn("no person model found (models/README.md); crowded boxes will miss people")
     kp = YoloPitchKeypoints(m["pitch"], device=cfg["device"]) if keypoints else None
     ball = None
     if m.get("ball") and Path(m["ball"]).exists():

@@ -8,6 +8,7 @@ models:                 # weights live in models/ (gitignored); see models/READM
   players: models/football-player-detection.pt
   ball: models/football-ball-detection.pt    # optional; if missing, the player model's ball class is used
   pitch: models/football-pitch-detection.pt
+  people: models/yolo26x.pt                  # optional general person detector, see `people`
 
 detector:
   conf: 0.3             # detection confidence threshold
@@ -19,6 +20,13 @@ detector:
     goalkeeper: goalkeeper
     referee: referee
     ball: ball
+
+people:                 # vision.people: finds the people the soccer detector misses in a crowd
+  enabled: true
+  conf: 0.2
+  imgsz: 1280           # whole frame
+  zoom: 2.0             # goal mouth and corner flags are looked at again at this scale
+  iou: 0.7              # duplicate threshold; people overlap a lot, so keep it high
 
 ball:
   conf: 0.2
