@@ -40,6 +40,7 @@ from setpiece.ingest.clips import iter_frames, video_info
 from setpiece.ingest.shots import ShotBoundaryDetector, green_fraction, is_wide, wide_mask
 from setpiece.pitch import PITCH_LENGTH, PITCH_WIDTH, Side, normalise_direction, to_canonical
 from setpiece.schema import BALL_TRACK_ID, TRACK_COLUMNS, validate_tracks
+from setpiece.vision.ball_flight import BOX_COLUMNS, add_flight
 from setpiece.vision.detect import (
     KIND_KEY,
     FrameDetector,
@@ -123,11 +124,11 @@ DEFAULTS: dict[str, Any] = {
         "max_hidden_s": 1.0,
         "flag_watch": True,
     },
+    "flight": {"enabled": True},  # 3D path of the ball from kick to first touch (vision.ball_flight)
     # colour won the broadcast-sample comparison (see configs/vision.yaml); siglip is opt-in
     "team": {"method": "colour", "siglip": {}},
 }
 
-BOX_COLUMNS = ["box_x1", "box_y1", "box_x2", "box_y2"]  # people's boxes in clip pixels (ball: NaN)
 KICK_SEARCH_FRAMES = 50  # team decision uses player positions within 2 s of the kick
 
 
@@ -713,6 +714,7 @@ def clip_to_tracks(
             if np.isfinite(cc.median_px).any():
                 line_px = float(np.nanmean(cc.median_px))
     detector, keypoints, ball = build_models(cfg, keypoints=Hs_in is None)
+    Hs: list = []
     df = frames_to_tracks(
         iter_frames(clip_path),
         detector,
@@ -722,9 +724,13 @@ def clip_to_tracks(
         kick_frame,
         cfg,
         ball,
-        homographies_out,
+        Hs,
         Hs_in,
     )
+    if homographies_out is not None:
+        homographies_out.extend(Hs)
+    if Hs_in is not None and cfg["flight"]["enabled"]:
+        df = add_flight(df, clip_path, Hs, float(cfg["fps"]))
     df.attrs["calibration"] = method
     if Hs_in is not None:
         df.attrs["mean_reproj_px"] = line_px  # line-fit distance, px

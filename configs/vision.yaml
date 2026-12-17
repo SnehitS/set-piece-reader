@@ -76,6 +76,9 @@ kick:
   search_s: 4.0               # only look for the kick within default_s +/- this (clips are cut around the indexed kick; find_corners times are within ~2.5 s)
   flag_watch: true            # kick = the still ball at the flag disappearing (vision.kickwatch); ball track is the fallback
 
+flight:
+  enabled: true               # fit the ball's 3D path from kick to first touch (vision.ball_flight); needs a calibrated clip
+
 team:
   # colour: HSV torso histograms -> KMeans(2). Default: on two public broadcast samples
   #   (60 frames each) it was as good as or better than SigLIP at track level, and ~free.
