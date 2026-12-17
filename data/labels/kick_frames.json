@@ -82,7 +82,8 @@
     {"team": "def", "kind": "player", "box": [480, 450, 540, 545]},
     {"team": "def", "kind": "player", "box": [456, 460, 500, 567]},
     {"team": "def", "kind": "goalkeeper", "box": [553, 425, 580, 530], "occluded": true},
-    {"team": "ref", "kind": "referee", "box": [1208, 617, 1257, 757]}
+    {"team": "ref", "kind": "referee", "box": [1208, 617, 1257, 757]},
+    {"team": "ref", "kind": "referee", "box": [1478, 227, 1505, 293]}
    ]
   }
  ]

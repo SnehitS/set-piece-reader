@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 
 from setpiece.ingest.shots import GRASS_HUE, GRASS_MIN_SAT
-from setpiece.pitch import PITCH_LENGTH
+from setpiece.pitch import PITCH_LENGTH, PITCH_WIDTH
 
 HIST_BINS = (8, 4, 4)  # H, S, V
 
@@ -153,22 +153,50 @@ def find_goalkeepers(
     neither team wears. `feats` are `colour_feature` rows (square-rooted histograms), one per
     observation, with their `track_ids`. Several ids = fragments of the one keeper.
     """
+    foreign = foreign_kit(feats, track_ids, track_cluster)
+    out = []
+    for t, share in foreign.items():
+        xy = positions.get(t)
+        if xy is None or not np.all(np.isfinite(xy)) or np.sum(np.asarray(track_ids) == t) < min_obs:
+            continue
+        in_mouth = xy[0] >= GOAL_MOUTH["min_x"] and GOAL_MOUTH["y"][0] <= xy[1] <= GOAL_MOUTH["y"][1]
+        if in_mouth and share >= min_foreign:
+            out.append(t)
+    return out
+
+
+def foreign_kit(
+    feats: np.ndarray, track_ids: np.ndarray, track_cluster: Mapping[int, int]
+) -> dict[int, float]:
+    """Per track: the median share of shirt pixels in colours that neither team wears."""
     track_ids = np.asarray(track_ids)
     hist = np.asarray(feats, dtype=float) ** 2
     lab = np.array([track_cluster.get(int(t), -1) for t in track_ids])
     teams = [hist[lab == c].mean(0) for c in sorted(set(lab.tolist()) - {-1})]
     if len(teams) < 2:
-        return []
+        return {}
     worn = np.any([t >= WORN_SHARE for t in teams], axis=0)
     foreign = hist[:, ~worn].sum(1)
+    return {int(t): float(np.median(foreign[track_ids == t])) for t in np.unique(track_ids)}
+
+
+def find_officials(
+    feats: np.ndarray,
+    track_ids: np.ndarray,
+    track_cluster: Mapping[int, int],
+    positions: Mapping[int, np.ndarray],
+    min_foreign: float = GK_FOREIGN,
+) -> list[int]:
+    """Track ids of people in neither team's kit standing outside the lines, away from the goal:
+    the assistant referee by the corner flag (the detector calls him a player)."""
     out = []
-    for t in np.unique(track_ids):
-        xy, rows = positions.get(int(t)), track_ids == t
-        if xy is None or not np.all(np.isfinite(xy)) or rows.sum() < min_obs:
+    for t, share in foreign_kit(feats, track_ids, track_cluster).items():
+        xy = positions.get(t)
+        if xy is None or not np.all(np.isfinite(xy)) or share < min_foreign:
             continue
-        in_mouth = xy[0] >= GOAL_MOUTH["min_x"] and GOAL_MOUTH["y"][0] <= xy[1] <= GOAL_MOUTH["y"][1]
-        if in_mouth and np.median(foreign[rows]) >= min_foreign:
-            out.append(int(t))
+        outside = not (0 <= xy[0] <= PITCH_LENGTH and 0 <= xy[1] <= PITCH_WIDTH)
+        if outside and abs(xy[1] - PITCH_WIDTH / 2) > 8:
+            out.append(t)
     return out
 
 
