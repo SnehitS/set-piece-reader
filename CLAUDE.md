@@ -77,12 +77,14 @@ Every stage writes its output to disk as plain files (Parquet/JSON) so later sta
 
 ### Stage 2: Detection and tracking
 - **Detector:** Ultralytics YOLO (v8/v11), fine-tuned on Roboflow's soccer dataset. Classes: `player`, `goalkeeper`, `referee`, `ball`.
+- **People at a corner (`vision/people.py`):** the soccer detector misses about a quarter of them (keeper, taker, hidden players). A general person detector (YOLO26x) looks at the whole frame and, zoomed in, at the goal mouth and flags; the calibration drops everybody off the pitch. The soccer detector still names referees and keepers. Hidden feet are placed from head height.
 - **Ball:** the hardest object (small, blurred, occluded in the box). Use a separate high-resolution ball model with SAHI-style tiled inference, plus trajectory interpolation. Ball tracking matters most for **delivery type and landing zone**.
-- **Tracker:** ByteTrack or BoT-SORT via `supervision`. The box is crowded, so expect ID switches. Use re-ID embeddings and short-gap interpolation.
+- **Tracker:** `vision/track.track_people` (calibrated clips): follows heads, camera motion removed, never joins different shirts. ByteTrack is the fallback without calibration. The box is crowded, so expect ID switches. Use re-ID embeddings and short-gap interpolation.
 - **Kick frame (`vision/kickwatch.py`, "flag watch"):** the ball model misses the ball at the flag (small, beside the pole, yellow winter ball), so the kick is read from the pitch itself: top-down patch around the flag per frame, kick = the frame where the most pixels vanish together and leave grass, with peaks near the index time preferred. Runs per camera shot. The ball track is the fallback; `attrs["kick_source"]` says which was used.
+- **Ball in flight (`vision/flight.py`, `vision/ball_flight.py`):** a second pass after tracking. Small moving things are the candidates; one 3D path from the flag (gravity, drag, spin) is fitted through them with the full camera (`calib/camera.py`). It ends at the player or goal frame that best explains the end and the turn after it. Ball rows from kick to touch become that path (with height `z`); `attrs["flight"]` holds the touch. One camera gives poor depth: trust the place and swing more than the launch speed or the exact toucher. No flight found = old ball detections.
 - **Still false balls** (spare balls, the penalty spot) are dropped everywhere except at the flags. Swing and first contact are only read where the ball was really seen (not interpolated), otherwise left empty.
 - **Fragments** of one player (ID switches) are joined after team assignment (`vision/track.stitch_tracks`).
-- **Output:** `tracks.parquet` with columns frame, track_id, class, bbox, conf.
+- **Output:** `tracks.parquet`: `schema.TRACK_COLUMNS` plus conf, interpolated, people's boxes (`box_x1`..`box_y2`, clip pixels) and ball height `z`.
 
 ### Stage 3: Pitch calibration (image → pitch metres)
 - 32-keypoint pitch model (Roboflow) → `cv2.findHomography` with RANSAC per frame → smooth the homography over time.
@@ -120,7 +122,7 @@ Computed from 2D tracks plus metadata. Defined per corner in a canonical frame (
   - Driven / floated: ball speed and apex (rough, from the image-space arc).
 - **Target zone:** where the ball is first contacted, or where it lands. Zones (canonical frame):
   `SHORT`, `NEAR_POST`, `GK_AREA` (central 6-yard), `FAR_POST`, `PEN_SPOT`, `EDGE_BOX`, `BEYOND_FAR` (over everyone).
-- **First contact:** nearest player to the ball at the contact frame (attacker / defender / GK) plus identity.
+- **First contact:** from the fitted flight if there is one, else the nearest player to the ball at the contact frame (attacker / defender / GK) plus identity. The player is named only if he holds 35% of the weight, the team only at 50%; `woodwork` = it hit the goal frame first.
 - **Runs:** each attacker's displacement vector from setup to contact, classified into a run vocabulary:
   `NEAR_POST_RUN`, `FAR_POST_RUN`, `GK_SCREEN` (static blocker on the keeper), `BLOCKER` (screens a marker), `CENTRAL_ATTACK`, `PEEL_OFF` (moves away from the crowd), `EDGE_RECYCLE` (waits at the edge of the box), `SHORT_OPTION`, `DECOY`.
   Start rule-based (direction plus start and end zones), then refine with clustering as in Shaw and Gopaladesikan.
@@ -304,6 +306,7 @@ All commands run from the repo root with the project venv (`.venv/Scripts/python
 | Everything for new corners | `py -m setpiece.batch` (index → clips → tracks → overlay stills → drafts in `data/corners_auto/`). See `docs/DATA_COLLECTION.md` |
 | Clip → tracks | `py -m setpiece.vision.pipeline data/clips/X.mp4 --out data/tracks/X.parquet` (side/direction inferred unless given) |
 | Click-to-calibrate a clip (only if automatic calibration fails) | `py -m setpiece.calib.click data/clips/X.mp4 [--goal L]` (writes `data/labels/X.calib.json`; pipeline and batch pick it up) |
+| Score vision against hand labels | `py -m setpiece.vision.evaluate [--tracks DIR]` (labels: `data/labels/kick_frames.json`) |
 | Calibration check | `py -m setpiece.viz.overlay data/clips/X.mp4 data/tracks/X.parquet --side L --attacking-right --out outputs/X_overlay.mp4 --frame 100 --still outputs/X.jpg` |
 | Dashboard | `py -m streamlit run apps/dashboard.py` (synthetic demo when `data/corners` is empty) |
 | Label / verify | `py -m streamlit run apps/labeler.py` (demo mode works with no data) |
@@ -371,3 +374,9 @@ Real and synthetic corners never mix: every record has `source`, and loaders ref
   - Delivery is UNKNOWN on all 3: the ball is hardly ever detected in flight, and the reader now says so rather than guessing from false balls. Zone and first contact are therefore unreliable (the two clips of the same corner disagree at 33' and 69').
   - Setup counts are still off (6–12 defenders): players missed in the crowd, some on the wrong team, the taker often missed against the boards.
   - **Next:** ball in flight; people in the crowded goal (tiled / higher-resolution detection); taker and player identity (jersey OCR); looking up the ESPN event id. A second 1080p match is needed to validate any of this.
+- **2026-12-17: people in the box and the ball in flight.** Same one Wolves match that everything is tuned on: **not an independent validation**.
+  - Hand-labelled everybody at the kick on the 3 corners (`data/labels/kick_frames.json`). Found 47 -> 64 of 66, on the right team 43 -> 62; taker and keeper now right on all three (was none). With the linesman labelled too: 65 and 63 of 67. Feet of hidden players in the labels are themselves estimates.
+  - Ball flight: path seen in 94-98% of the frames from kick to touch. All three read INSWING (was UNKNOWN). Touches agree with the video: 33' far post (player left open: Arsenal's 11 and a defender are too close to call), 37' Wolves defender at the near post, 69' onto the far post.
+  - Costs about 5-6 min per clip on the RTX 5070 (was ~3).
+  - **Still weak:** drafts list too many people (10-13 attackers, 13-15 defenders), because `features/setup.setup_positions` falls back to every track seen in the 2 s before the kick and so counts fragments twice; counts and defence scheme are unreliable until that is fixed. Far-post woodwork falls in zone `GK_AREA` (the zone edge is the post). No player names yet.
+  - **Next:** a second 1080p Arteta-era match, ideally a full one; then the setup double counting, then shirt numbers (many are readable in the wide shot).
